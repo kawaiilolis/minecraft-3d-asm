@@ -1,0 +1,684 @@
+; =====================================================================
+;  MINECRAFT 3D - PURE x86 NASM ASSEMBLY EDITION
+;  Flat 32-bit kernel loaded at 0x10000 by boot.asm (protected mode)
+;
+;  Features: procedural 64x64x48 voxel world, textured software
+;  rasterizer at 1024x768x32, z-buffer, fog, sky, sun, water,
+;  walk/sprint/jump/swim/fly, block break/place, hotbar HUD, menu.
+; =====================================================================
+[BITS 32]
+[ORG 0x10000]
+
+section .text
+%include "defs.inc"
+    jmp _start
+
+%include "hw.inc"
+%include "gfx.inc"
+%include "textures.inc"
+%include "world.inc"
+%include "player.inc"
+%include "render.inc"
+%include "hud.inc"
+
+; =====================================================================
+;  entry point
+; =====================================================================
+_start:
+    cli
+    cld
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov esp, 0x8000
+
+    mov esi, msg_boot
+    call debug_print
+
+    call init_video
+    call init_idt
+    call init_pic
+    call init_pit
+    call init_mouse
+    mov esi, msg_video
+    call debug_print
+
+    call gen_sin_tab
+    call build_base_pal
+    mov eax, COL_FOG_DAY
+    call build_fog_pal
+    call build_sky_grad
+    call build_atlas
+    mov esi, msg_tex
+    call debug_print
+
+    mov esi, hotbar_init
+    mov edi, hotbar
+    mov ecx, HOTBAR_N
+    rep movsb
+    mov dword [hotbar_sel], 0
+    mov dword [menu_sel], 0
+    mov dword [state], STATE_PLAY
+    mov dword [fps], 0
+    mov dword [frame_cnt], 0
+
+    call new_world
+    call update_camera
+    mov esi, msg_ready
+    call debug_print
+    mov eax, [ticks]
+    mov [last_ticks], eax
+    mov [fps_mark], eax
+    sti
+
+; =====================================================================
+;  main loop
+; =====================================================================
+main_loop:
+    ; ---- F5 photo mode: freeze the last complete frame ----
+    cmp byte [freeze], 0
+    je .chk_freeze
+    cmp byte [keys_press + 0x3F], 0
+    je main_idle
+    mov byte [keys_press + 0x3F], 0
+    mov byte [freeze], 0
+    jmp main_loop
+.chk_freeze:
+    cmp byte [keys_press + 0x3F], 0
+    je .not_frozen
+    mov byte [keys_press + 0x3F], 0
+    mov byte [freeze], 1
+    jmp main_idle
+.not_frozen:
+    mov eax, [ticks]
+    mov ebx, [last_ticks]
+    sub eax, ebx
+    cmp eax, 3                     ; cap at ~33 fps (3 ticks): smooth, low CPU, no busy flipping
+    jl main_idle
+    mov ecx, eax
+    cmp ecx, 10
+    jle .cap_ok
+    mov ecx, 10
+.cap_ok:
+    mov [elapsed], ecx
+    mov eax, [ticks]
+    mov [last_ticks], eax
+    imul ecx, ecx, 10
+    mov [frame_dt], ecx
+
+    cmp dword [state], STATE_MENU
+    je .menu
+
+    ; ---- ESC opens menu ----
+    cmp byte [keys_press + 0x01], 0
+    je .no_esc
+    mov byte [keys_press + 0x01], 0
+    mov dword [state], STATE_MENU
+    mov dword [menu_sel], 0
+    mov dword [menu_shown], 0
+    ; drop stale key edges from gameplay so they cannot skip menu items
+    mov edi, keys_press
+    xor eax, eax
+    mov ecx, 64
+    rep stosd
+    jmp main_loop
+.no_esc:
+
+    call handle_input
+    call update_camera
+
+    mov ecx, [elapsed]
+    cmp ecx, 10
+    jle .ph_ok
+    mov ecx, 10
+.ph_ok:
+    mov [ph_cnt], ecx
+.ph_loop:
+    call physics_tick
+    dec dword [ph_cnt]
+    jnz .ph_loop
+
+    ; ---- underwater flag (eye inside water) ----
+    mov eax, [player_x]
+    sar eax, 16
+    mov ebx, [player_y]
+    add ebx, 0x19EB8
+    sar ebx, 16
+    mov ecx, [player_z]
+    sar ecx, 16
+    call get_block
+    xor edx, edx
+    cmp al, BLK_WATER
+    jne .uw_ok
+    mov edx, 1
+.uw_ok:
+    mov [underwater], dl
+    cmp dl, [fog_state]
+    je .no_fog_change
+    mov [fog_state], dl
+    test dl, dl
+    jz .fog_day
+    mov eax, COL_UNDERWATER
+    jmp .fog_build
+.fog_day:
+    mov eax, COL_FOG_DAY
+.fog_build:
+    call build_fog_pal
+.no_fog_change:
+
+    call render_frame
+    call fb_flip
+
+    inc dword [frame_cnt]
+    mov eax, [ticks]
+    sub eax, [fps_mark]
+    cmp eax, 100
+    jl main_loop
+    mov eax, [frame_cnt]
+    mov [fps], eax
+    mov dword [frame_cnt], 0
+    mov eax, [ticks]
+    mov [fps_mark], eax
+    jmp main_loop
+
+; ---------------- pause menu branch ----------------
+.menu:
+    ; ---- ESC closes ----
+    cmp byte [keys_press + 0x01], 0
+    je .menu_up
+    mov byte [keys_press + 0x01], 0
+    jmp .menu_resume
+.menu_up:
+    ; Up: arrow-up (ext 0x48) or W (0x11)
+    cmp byte [keys_ext_press + 0x48], 0
+    jne .menu_do_up
+    cmp byte [keys_press + 0x11], 0
+    je .menu_down
+.menu_do_up:
+    mov byte [keys_ext_press + 0x48], 0
+    mov byte [keys_press + 0x11], 0
+    cmp dword [menu_sel], 0
+    je .menu_wrap_up
+    dec dword [menu_sel]
+    jmp .menu_changed
+.menu_wrap_up:
+    mov dword [menu_sel], 2
+    jmp .menu_changed
+.menu_down:
+    ; Down: arrow-down (ext 0x50) or S (0x1F)
+    cmp byte [keys_ext_press + 0x50], 0
+    jne .menu_do_down
+    cmp byte [keys_press + 0x1F], 0
+    je .menu_enter
+.menu_do_down:
+    mov byte [keys_ext_press + 0x50], 0
+    mov byte [keys_press + 0x1F], 0
+    inc dword [menu_sel]
+    cmp dword [menu_sel], 3
+    jl .menu_changed
+    mov dword [menu_sel], 0
+    jmp .menu_changed
+.menu_enter:
+    ; Enter (0x1C) or Space (0x39)
+    cmp byte [keys_press + 0x1C], 0
+    jne .menu_do_enter
+    cmp byte [keys_press + 0x39], 0
+    je .menu_draw
+.menu_do_enter:
+    mov byte [keys_press + 0x1C], 0
+    mov byte [keys_press + 0x39], 0
+    mov eax, [menu_sel]
+    cmp eax, 0
+    je .menu_resume
+    cmp eax, 1
+    je .menu_new
+    call qemu_exit
+.menu_resume:
+    mov dword [state], STATE_PLAY
+    ; drop edges so a held key does not act in the world right after resume
+    mov edi, keys_press
+    xor eax, eax
+    mov ecx, 64
+    rep stosd
+    call update_camera
+    jmp main_loop
+.menu_new:
+    call new_world
+    mov dword [state], STATE_PLAY
+    jmp main_loop
+.menu_changed:
+    mov dword [menu_shown], 0
+.menu_draw:
+    ; redraw only when something changed; flip shows a complete frame
+    cmp dword [menu_shown], 0
+    jne main_loop
+    call draw_menu
+    call fb_flip
+    mov dword [menu_shown], 1
+    jmp main_loop
+
+main_idle:
+    hlt
+    jmp main_loop
+
+; =====================================================================
+;  new world: generate terrain, faces, spawn, reset player
+; =====================================================================
+new_world:
+    pushad
+    call generate_world
+    call build_faces
+    call find_spawn
+    mov dword [player_vy], 0
+    mov dword [player_yaw], 0
+    mov dword [player_pitch], 0
+    mov byte [fly_mode], 0
+    mov byte [on_ground], 0
+    mov byte [in_water], 0
+    mov byte [underwater], 0
+    mov byte [fog_state], 0
+    ; clear keys / presses
+    mov edi, keys
+    xor eax, eax
+    mov ecx, 512 / 4
+    rep stosd
+    mov dword [mouse_dx], 0
+    mov dword [mouse_dy], 0
+    mov byte [mouse_lpress], 0
+    mov byte [mouse_rpress], 0
+    mov eax, COL_FOG_DAY
+    call build_fog_pal
+    call update_camera
+    mov esi, msg_world
+    call debug_print
+    popad
+    ret
+
+; =====================================================================
+;  initialized data (kept in .text so the flat image is contiguous and
+;  listing addresses are file offsets + 0x10000)
+; =====================================================================
+%include "data.inc"
+%include "font8x16.inc"
+
+; =====================================================================
+;  bss at fixed absolute address 0x100000 (zeroed RAM, not in file)
+; =====================================================================
+absolute 0x100000
+
+; ---- hardware ----
+ticks:          resd 1
+e0_flag:        resb 1
+ps2_conf:       resb 1
+                resb 2
+idt_table:      resb 2048
+idtp:           resb 6
+mouse_state:    resb 1
+                resb 3
+mouse_pkt:      resb 4
+mouse_dx:       resd 1
+mouse_dy:       resd 1
+mouse_lbtn:     resb 1
+mouse_rbtn:     resb 1
+mouse_lpress:   resb 1
+mouse_rpress:   resb 1
+lfb_base:       resd 1
+lfb0:           resd 1
+fb_page:        resd 1
+keys:           resb 128
+keys_ext:       resb 128
+keys_press:     resb 128
+keys_ext_press: resb 128
+
+; ---- 2D gfx ----
+sin_a:          resd 1
+sin_tab:        resd 1024
+t_str:          resd 1
+t_x:            resd 1
+t_y:            resd 1
+t_scale:        resd 1
+t_color:        resd 1
+t_shadow:       resd 1
+dcs_glyph:      resd 1
+gb_glyph:       resd 1
+gb_x:           resd 1
+gb_y:           resd 1
+gb_color:       resd 1
+gb_scale:       resd 1
+gb_bits:        resd 1
+gb_rowptr:      resd 1
+num_buf:        resb 16
+dti_tex:        resd 1
+dti_x:          resd 1
+dti_y:          resd 1
+dti_scale:      resd 1
+dti_pal:        resd 1
+dti_color:      resd 1
+
+; ---- textures / palettes ----
+bp_r:           resd 1
+bp_g:           resd 1
+bp_b:           resd 1
+fp_fog:         resd 1
+fp_fr:          resd 1
+fp_fg:          resd 1
+fp_fb:          resd 1
+fp_bs:          resd 1
+fp_w:           resd 1
+fp_out:         resd 1
+sg_top:         resd 1
+sg_hor:         resd 1
+sg_t:           resd 1
+sg_out:         resd 1
+tp_px:          resd 1
+tp_rng:         resd 1
+tp_tile:        resd 1
+base_pal:       resd 256
+fog_pal:        resd 6*8*256
+tex_atlas:      resb 65536
+sky_grad:       resd SCREEN_H
+
+; ---- world ----
+seed:           resd 1
+gen_counter:    resd 1
+gw_z:           resd 1
+gw_x:           resd 1
+gw_h:           resd 1
+gw_n2:          resd 1
+gw_n3:          resd 1
+gw_base:        resd 1
+gw_ty:          resd 1
+gw_trunk:       resd 1
+gw_top:         resd 1
+gw_ly:          resd 1
+gw_dz:          resd 1
+gw_dx:          resd 1
+nz_x:           resd 1
+nz_z:           resd 1
+nz_ix:          resd 1
+nz_iz:          resd 1
+nz_fx:          resd 1
+nz_fz:          resd 1
+nz_v00:         resd 1
+nz_v10:         resd 1
+nz_v01:         resd 1
+nz_v11:         resd 1
+nz_v0:          resd 1
+bf_blk:         resd 1
+bf_y:           resd 1
+bf_dir:         resd 1
+sp_r:           resd 1
+sp_z:           resd 1
+sp_z0:          resd 1
+sp_z1:          resd 1
+sp_x:           resd 1
+sp_tx:          resd 1
+sp_dx:          resd 1
+sp_dz:          resd 1
+sp_colx:        resd 1
+sp_colz:        resd 1
+alignb 16
+world:          resb WORLD_SIZE
+alignb 16
+face_count:     resd 1
+alignb 16
+face_buf:       resb MAX_FACES * FACE_SIZE
+
+; ---- player / input ----
+cam_sy:         resd 1
+cam_cy:         resd 1
+cam_sp:         resd 1
+cam_cp:         resd 1
+cam_rx:         resd 1
+cam_ry:         resd 1
+cam_rz:         resd 1
+cam_ux:         resd 1
+cam_uy:         resd 1
+cam_uz:         resd 1
+cam_fx:         resd 1
+cam_fy:         resd 1
+cam_fz:         resd 1
+player_yaw:     resd 1
+player_pitch:   resd 1
+player_x:       resd 1
+player_y:       resd 1
+player_z:       resd 1
+player_vy:      resd 1
+pl_vx:          resd 1
+pl_vz:          resd 1
+pl_nx:          resd 1
+pl_nz:          resd 1
+pl_ny:          resd 1
+pl_speed:       resd 1
+in_f:           resd 1
+in_r:           resd 1
+col_x:          resd 1
+col_y:          resd 1
+col_z:          resd 1
+col_x0:         resd 1
+col_x1:         resd 1
+col_y0:         resd 1
+col_y1:         resd 1
+col_z0:         resd 1
+col_z1:         resd 1
+fly_mode:       resb 1
+freeze:         resb 1
+on_ground:      resb 1
+in_water:       resb 1
+underwater:     resb 1
+fog_state:      resb 1
+                resb 3
+hotbar_sel:     resd 1
+hotbar:         resb 9
+                resb 3
+hit_x:          resd 1
+hit_y:          resd 1
+hit_z:          resd 1
+hit_dir:        resd 1
+hit_blk:        resd 1
+pk_x:           resd 1
+pk_y:           resd 1
+pk_z:           resd 1
+pk_cx:          resd 1
+pk_cy:          resd 1
+pk_cz:          resd 1
+pk_d:           resd 1
+pk_step:        resd 1
+pk_tmax:        resd 1
+pk_tdel:        resd 1
+pk_tmx:         resd 1
+pk_tdx:         resd 1
+pk_sx:          resd 1
+pk_tmy:         resd 1
+pk_tdy:         resd 1
+pk_sy2:         resd 1
+pk_tmz:         resd 1
+pk_tdz:         resd 1
+pk_sz:          resd 1
+pk_face:        resd 1
+pk_hi:          resd 1
+pl_tx:          resd 1
+pl_ty:          resd 1
+pl_tz:          resd 1
+
+; ---- renderer ----
+rt_pass:        resd 1
+rt_pal:         resd 1
+rt_tex:         resd 1
+rt_paloff:      resd 1
+edge_tmp:       resd 4
+
+r_eye_x:        resd 1
+r_eye_y:        resd 1
+r_eye_z:        resd 1
+r_i:            resd 1
+r_count:        resd 1
+fb_faceptr:     resd 1
+fb_dir:         resd 1
+fb_v:           resd 3
+fb_ccx:         resd 1
+fb_ccy:         resd 1
+fb_ccz:         resd 1
+fb_thr:         resd 1
+fb_c:           resd 1
+fb_cptr:        resd 1
+fb_cdst:        resd 1
+clip_in:        resb 4 * NV_SIZE
+clip_buf:       resb 6 * NV_SIZE
+clip_tmp:       resd 5
+clip_n:         resd 1
+ci_prev:        resd 1
+ci_cur:         resd 1
+ci_t:           resd 1
+proj_buf:       resb 6 * NV_SIZE
+tri_buf:        resb 3 * NV_SIZE
+tri_sorted:     resb 3 * NV_SIZE
+edge_01:        resb E_SIZE
+edge_02:        resb E_SIZE
+edge_12:        resb E_SIZE
+seg_ys:         resd 1
+seg_ye:         resd 1
+seg_e1:         resd 1
+seg_e2:         resd 1
+seg_y:          resd 1
+seg_yc:         resd 1
+ei_x:           resd 1
+ei_iz:          resd 1
+ei_u:           resd 1
+ei_v:           resd 1
+e1x:            resd 1
+e1iz:           resd 1
+e1u:            resd 1
+e1v:            resd 1
+e2x:            resd 1
+e2iz:           resd 1
+e2u:            resd 1
+e2v:            resd 1
+lx:             resd 1
+liz:            resd 1
+lu:             resd 1
+lv:             resd 1
+rx:             resd 1
+riz:            resd 1
+ru:             resd 1
+rv:             resd 1
+sx0:            resd 1
+sx1:            resd 1
+dxc:            resd 1
+s_iz:           resd 1
+s_u:            resd 1
+s_v:            resd 1
+c_iz:           resd 1
+c_u:            resd 1
+c_v:            resd 1
+pix_cnt:        resd 1
+sun_sx:         resd 1
+sun_sy:         resd 1
+sun_sz:         resd 1
+sun_cx:         resd 1
+sun_cy:         resd 1
+sun_row:        resd 1
+sun_col:        resd 1
+sun_tr:         resd 1
+pf_faces:       resd 1
+pf_tris:        resd 1
+pf_spans:       resd 1
+pf_px:          resd 1
+pf_pxpass:      resd 1
+pf1_faces:      resd 1
+pf1_tris:       resd 1
+pf1_spans:      resd 1
+pf1_px:         resd 1
+pf1_pxpass:     resd 1
+tsc100:         resd 2
+tsc200:         resd 2
+ts0:            resd 1
+ts1:            resd 1
+ts2:            resd 1
+ts3:            resd 1
+ts4:            resd 1
+ts5:            resd 1
+tm_clear:       resd 1
+tm_sun:         resd 1
+tm_pass0:       resd 1
+tm_pass1:       resd 1
+tm_hud:         resd 1
+ts_a:           resd 1
+ts_b:           resd 1
+tm_face:        resd 1
+tm_rast:        resd 1
+tm0_face:       resd 1
+tm0_rast:       resd 1
+bench1:         resd 1
+bench2:         resd 1
+pf_rows:        resd 1
+pf0_rows:       resd 1
+bench3:         resd 1
+bench7:         resd 1
+bench8:         resd 1
+bench9:         resd 1
+bench10:        resd 1
+bench11:        resd 1
+bench12:        resd 1
+tm_pix:         resd 1
+tm0_pix:        resd 1
+tm_row:         resd 1
+tm_adv:         resd 1
+tm0_row:        resd 1
+tm0_adv:        resd 1
+tm_face2:       resd 1
+tm_edge:        resd 1
+ts_r0:          resd 1
+ts_r1:          resd 1
+ts_c:           resd 1
+bench4:         resd 1
+bench5:         resd 2
+sink:           resd 1
+water_off_u:    resd 1
+water_off_v:    resd 1
+
+; ---- hud ----
+hl_pts:         resb 8 * 12
+hl_idx:         resd 1
+hl_tmp:         resd 1
+hl_v:           resd 3
+hl_eye:         resd 3
+hl_cam:         resd 5
+hl_proj:        resd 5
+pp_sx:          resd 1
+pp_sy:          resd 1
+dl_x0:          resd 1
+dl_y0:          resd 1
+dl_x1:          resd 1
+dl_y1:          resd 1
+dl_color:       resd 1
+dl_dx:          resd 1
+dl_dy:          resd 1
+dl_sx:          resd 1
+dl_sy:          resd 1
+dl_err:         resd 1
+dl_e2:          resd 1
+dl_x:           resd 1
+dl_y:           resd 1
+hb_i:           resd 1
+hb_x:           resd 1
+mn_i:           resd 1
+
+; ---- game vars ----
+last_ticks:     resd 1
+fps:            resd 1
+frame_cnt:      resd 1
+fps_mark:       resd 1
+frame_dt:       resd 1
+state:          resd 1
+menu_sel:       resd 1
+menu_shown:     resd 1
+elapsed:        resd 1
+ph_cnt:         resd 1
+
+; ---- big buffers ----
+alignb 16
+zbuf:           resd SCREEN_W * SCREEN_H
