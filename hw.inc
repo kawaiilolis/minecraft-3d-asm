@@ -326,6 +326,53 @@ ps2_flush:
     pop ecx
     ret
 
+; read one byte from the PS/2 data port; CF=1 on timeout
+ps2_read_byte:
+    push ecx
+    mov ecx, 200000
+.w: in al, 0x64
+    test al, 0x01
+    jnz .got
+    loop .w
+    pop ecx
+    stc
+    ret
+.got:
+    in al, 0x60
+    pop ecx
+    clc
+    ret
+
+; send one byte to the mouse (0xD4 prefix) and wait for ACK 0xFA.
+; AL = command / argument byte. Clobbers eax, ecx, edx.
+ps2_mouse_write:
+    mov ah, al
+    call ps2_wait_in
+    mov al, 0xD4
+    out 0x64, al
+    call ps2_wait_in
+    mov al, ah
+    out 0x60, al
+    mov ecx, 20000
+.ack:
+    call ps2_read_byte
+    jc .done
+    cmp al, 0xFA
+    je .done
+    dec ecx
+    jnz .ack
+.done:
+    ret
+
+; AL = sample rate value; sends 0xF3 + rate
+ps2_set_rate:
+    push eax
+    mov al, 0xF3
+    call ps2_mouse_write
+    pop eax
+    call ps2_mouse_write
+    ret
+
 init_mouse:
     call ps2_flush              ; drop power-on self-test bytes
     call ps2_wait_in
@@ -346,28 +393,35 @@ init_mouse:
     mov al, [ps2_conf]
     out 0x60, al
     call ps2_flush
-    call ps2_wait_in
-    mov al, 0xD4                 ; next byte -> mouse
-    out 0x64, al
-    call ps2_wait_in
-    mov al, 0xF4                 ; enable reporting
-    out 0x60, al
-    ; wait for the ACK byte (0xFA), then discard anything else pending
-    mov ecx, 16
-.ack:
-    call ps2_wait_out
-    in al, 0x64
-    test al, 0x01
-    jz .ack_next
-    in al, 0x60
-    cmp al, 0xFA
-    je .acked
-.ack_next:
-    dec ecx
-    jnz .ack
-.acked:
+
+    ; IntelliMouse magic: sample rates 200, 100, 80 -> device id 3/4 (4-byte packets)
+    mov dword [mouse_len], 3
+    mov dword [mouse_id], 0
+    mov al, 200
+    call ps2_set_rate
+    mov al, 100
+    call ps2_set_rate
+    mov al, 80
+    call ps2_set_rate
+    mov al, 0xF2                 ; get device id (write consumes the ACK, next byte = id)
+    call ps2_mouse_write
+    call ps2_read_byte
+    jc .no_wheel
+    movzx eax, al
+    mov [mouse_id], eax
+    cmp eax, 3
+    je .wheel_ok
+    cmp eax, 4
+    jne .no_wheel
+.wheel_ok:
+    mov dword [mouse_len], 4
+.no_wheel:
+    ; enable reporting
+    mov al, 0xF4
+    call ps2_mouse_write
     call ps2_flush
     mov byte [mouse_state], 0
+    mov dword [mouse_wheel], 0
     ret
 
 irq12_handler:
@@ -388,12 +442,21 @@ irq12_handler:
     jmp .eoi
 .not0:
     cmp bl, 1
-    jne .b3
+    jne .not1
     mov [mouse_pkt+1], al
     mov byte [mouse_state], 2
     jmp .eoi
-.b3:
+.not1:
+    cmp bl, 2
+    jne .b3
     mov [mouse_pkt+2], al
+    cmp dword [mouse_len], 4
+    jne .packet_done
+    mov byte [mouse_state], 3
+    jmp .eoi
+.b3:
+    mov [mouse_pkt+3], al
+.packet_done:
     mov byte [mouse_state], 0
     movzx eax, byte [mouse_pkt]
     ; 9-bit signed deltas: magnitude byte + sign bit from packet byte 0
@@ -409,6 +472,19 @@ irq12_handler:
     sub ebx, 256
 .y_pos:
     add [mouse_dy], ebx
+    ; wheel: byte 3 low nibble, signed 4-bit (-8..7); QEMU sends -1 for wheel-up,
+    ; negate so that positive = up (matches player.inc / inventory.inc)
+    cmp dword [mouse_len], 4
+    jne .no_wheel_pkt
+    movzx ebx, byte [mouse_pkt+3]
+    and ebx, 0x0F
+    cmp ebx, 8
+    jl .wh_pos
+    sub ebx, 16
+.wh_pos:
+    neg ebx
+    add [mouse_wheel], ebx
+.no_wheel_pkt:
     mov cl, [mouse_lbtn]
     test al, 0x01
     jz .lup

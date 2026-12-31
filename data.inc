@@ -56,12 +56,12 @@ face_shade32:
 fog_w:
     dd 0, 6554, 13107, 20972, 29491, 38011, 47186, 65536
 
-; block -> tile lookup (ids 0..14)
-block_tile_top: db 0, 3, 2, 0, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15
-block_tile_side: db 0, 3, 2, 1, 6, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15
-block_tile_bot: db 0, 3, 2, 2, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15
+; block -> tile lookup (ids 0..23)
+block_tile_top: db 0, 3, 2, 0, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25
+block_tile_side: db 0, 3, 2, 1, 6, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25
+block_tile_bot: db 0, 3, 2, 2, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25
 
-; material base RGB (16 materials)
+; material base RGB (24 materials)
 mat_rgb:
     db 132,132,134   ; 0 stone
     db 134, 96, 67   ; 1 dirt
@@ -77,11 +77,24 @@ mat_rgb:
     db 168, 74, 62   ; 11 brick
     db 240,200, 60   ; 12 gold
     db  80,222,214   ; 13 diamond
-    db  60, 60, 70   ; 14 unused
-    db 255,255,255   ; 15 white
+    db  40, 32, 62   ; 14 obsidian
+    db 250,214,120   ; 15 glowstone
+    db 150,205,240   ; 16 ice
+    db 158,164,172   ; 17 clay
+    db  92,142, 68   ; 18 moss
+    db 190, 64, 58   ; 19 red wool
+    db  66, 92,196   ; 20 blue wool
+    db 226,136, 44   ; 21 pumpkin
+    db 120, 82, 46   ; 22 dark wood
+    db 235,232,222   ; 23 paper
 
-; default hotbar (9 block ids)
+; default hotbar (9 block ids) and full inventory (9 hotbar + 27 storage)
 hotbar_init: db BLK_GRASS, BLK_DIRT, BLK_STONE, BLK_COBBLE, BLK_PLANKS, BLK_WOOD, BLK_LEAVES, BLK_SAND, BLK_BRICK
+inv_init:
+    db BLK_GRASS, BLK_DIRT, BLK_STONE, BLK_COBBLE, BLK_PLANKS, BLK_WOOD, BLK_LEAVES, BLK_SAND, BLK_BRICK
+    db BLK_OBSIDIAN, BLK_GLOW, BLK_ICE, BLK_CLAY, BLK_MOSSY, BLK_RED, BLK_BLUE, BLK_PUMPKIN, BLK_BOOKS
+    db BLK_GOLD, BLK_DIAMOND, BLK_SNOW, BLK_LEAVES, BLK_WOOD, BLK_PLANKS, BLK_BEDROCK, BLK_BRICK, BLK_WATER
+    db BLK_STONE, BLK_DIRT, BLK_GRASS, BLK_SAND, BLK_COBBLE, 0, 0, 0, 0
 
 block_names:
     dd s_blk_air
@@ -99,6 +112,15 @@ block_names:
     dd s_blk_brick
     dd s_blk_gold
     dd s_blk_diamond
+    dd s_blk_obsidian
+    dd s_blk_glow
+    dd s_blk_ice
+    dd s_blk_clay
+    dd s_blk_mossy
+    dd s_blk_red
+    dd s_blk_blue
+    dd s_blk_pumpkin
+    dd s_blk_books
 
 ; CORDIC atan table for 16 iterations, angle units: 65536 = 360 deg
 atan_tab: dd 8192, 4836, 2555, 1297, 651, 326, 163, 81, 41, 20, 10, 5, 3, 1, 1, 0
@@ -125,13 +147,20 @@ s_mode_fly   db "FLY", 0
 s_mode_walk  db "WALK", 0
 s_water      db "SWIM", 0
 s_hint1      db "WASD MOVE  SPACE JUMP  SHIFT SPRINT  F FLY  MOUSE/ARROWS LOOK", 0
-s_hint2      db "LMB/Q BREAK  RMB/E PLACE  1-9 HOTBAR  ESC MENU", 0
+s_hint2      db "LMB/Q ATTACK/BREAK  RMB PLACE  WHEEL/1-9 HOTBAR  E INVENTORY  ESC MENU", 0
 s_paused     db "PAUSED", 0
 s_menu0      db "RESUME", 0
 s_menu1      db "NEW WORLD", 0
 s_menu2      db "QUIT", 0
 s_menu_hint  db "ARROWS / W S  +  ENTER", 0
 menu_strs    dd s_menu0, s_menu1, s_menu2
+s_inv_title  db "INVENTORY", 0
+s_inv_steve  db "STEVE", 0
+s_inv_blocks db "BLOCKS", 0
+s_inv_storage db "STORAGE", 0
+s_inv_hotbar db "HOTBAR", 0
+s_inv_hint   db "LMB PICK / SWAP / SELECT    WHEEL SCROLL BLOCKS    RMB DROP    E / ESC CLOSE", 0
+s_inv_hint2  db "HP 20    MOBS AROUND", 0
 s_blk_air    db "AIR", 0
 s_blk_stone  db "STONE", 0
 s_blk_dirt   db "DIRT", 0
@@ -147,7 +176,109 @@ s_blk_snow   db "SNOW", 0
 s_blk_brick  db "BRICK", 0
 s_blk_gold   db "GOLD", 0
 s_blk_diamond db "DIAMOND", 0
+s_blk_obsidian db "OBSIDIAN", 0
+s_blk_glow   db "GLOWSTONE", 0
+s_blk_ice    db "ICE", 0
+s_blk_clay   db "CLAY", 0
+s_blk_mossy  db "MOSSY COBBLE", 0
+s_blk_red    db "RED WOOL", 0
+s_blk_blue   db "BLUE WOOL", 0
+s_blk_pumpkin db "PUMPKIN", 0
+s_blk_books  db "BOOKSHELF", 0
 s_hex        db "0123456789ABCDEF", 0
+
+; ---- Steve preview sprite (relative to INV_STEVE_X/Y, U=8 px per MC pixel) ----
+; each entry: dx, dy, w, h, color
+%define SKIN    0x00C69070
+%define SKIN_D  0x00A8785A
+%define HAIR    0x004A2F1B
+%define HAIR_D  0x00362212
+%define EYE_W   0x00F0F0F0
+%define EYE_B   0x003C46B0
+%define MOUTH   0x006B3F32
+%define SHIRT   0x0030A8A8
+%define SHIRT_D 0x00228084
+%define PANTS   0x003E3EA4
+%define PANTS_D 0x002C2C7A
+%define SHOE    0x004A4A4A
+%define SHOE_L  0x00646464
+steve_rects:
+    dd 32, 64, 64, 96, SHIRT      ; torso
+    dd 32, 64,  8, 96, SHIRT_D    ; torso left shade
+    dd  0, 64, 32, 56, SHIRT      ; left arm sleeve
+    dd  0,120, 32, 40, SKIN       ; left forearm
+    dd  0, 64,  8, 56, SHIRT_D    ; left arm shade
+    dd  0,120,  8, 40, SKIN_D
+    dd 96, 64, 32, 56, SHIRT      ; right arm sleeve
+    dd 96,120, 32, 40, SKIN       ; right forearm
+    dd 120, 64,  8, 56, SHIRT_D
+    dd 120,120,  8, 40, SKIN_D
+    dd 48, 64, 32,  8, SKIN_D     ; neck
+    dd 32,160, 32, 72, PANTS      ; left leg
+    dd 32,232, 32, 24, SHOE
+    dd 64,160, 32, 72, PANTS_D    ; right leg
+    dd 64,232, 32, 24, SHOE_L
+    dd 32,  0, 64, 64, SKIN       ; head
+    dd 32,  0, 64, 16, HAIR       ; hair top
+    dd 32, 16,  8, 16, HAIR       ; hair left
+    dd 88, 16,  8, 16, HAIR       ; hair right
+    dd 40, 16, 24,  8, HAIR_D     ; fringe
+    dd 72, 16, 16,  8, HAIR
+    dd 40, 32, 16,  8, EYE_W      ; left eye
+    dd 48, 32,  8,  8, EYE_B      ; left pupil
+    dd 72, 32, 16,  8, EYE_W      ; right eye
+    dd 72, 32,  8,  8, EYE_B      ; right pupil
+    dd 56, 40, 16,  8, SKIN_D     ; nose
+    dd 48, 48, 32,  8, MOUTH      ; mouth
+    dd 40, 56, 48,  8, SKIN_D     ; chin shade
+STEVE_RECTS equ ($ - steve_rects) / 20
+
+; ---- mobs ----
+; color table (indices referenced by box tables)
+mob_col_tab:
+    dd 0x004A9640   ; 0 zombie skin
+    dd 0x00288E98   ; 1 zombie shirt
+    dd 0x00483E84   ; 2 zombie pants
+    dd 0x00EC96A0   ; 3 pig pink
+    dd 0x00C46C78   ; 4 pig dark
+    dd 0x005CC450   ; 5 creeper green
+    dd 0x003C963A   ; 6 creeper dark
+
+mob_box_tab:
+    dd mob_boxes_zombie, mob_boxes_pig, mob_boxes_creeper
+
+; box entry: x0,y0,z0,x1,y1,z1 (16.16 offset from mob pos), color index
+mob_boxes_zombie:
+    dd 6
+    dd -16384,     0, -8192,  -1024, 49152,  8192, 2   ; leg L
+    dd   1024,     0, -8192,  16384, 49152,  8192, 2   ; leg R
+    dd -16384, 49152, -8192,  16384, 88474,  8192, 1   ; body
+    dd -27525, 49152, -6554, -16384, 88474,  6554, 0   ; arm L
+    dd  16384, 49152, -6554,  27525, 88474,  6554, 0   ; arm R
+    dd -16384, 88474,-16384,  16384,121242, 16384, 0   ; head
+mob_boxes_pig:
+    dd 7
+    dd -22938, 19661,-29491,  22938, 52429, 29491, 3   ; body
+    dd -16384, 22938, 29491,  16384, 52429, 49152, 3   ; head
+    dd  -8192, 29491, 49152,   8192, 42598, 55706, 4   ; snout
+    dd -19661,     0,-19661,  -8192, 19661,-8192, 4   ; legs 4
+    dd   8192,     0,-19661,  19661, 19661,-8192, 4
+    dd -19661,     0,  8192,  -8192, 19661, 19661, 4
+    dd   8192,     0,  8192,  19661, 19661, 19661, 4
+mob_boxes_creeper:
+    dd 6
+    dd -13107, 26214,-13107,  13107, 78643, 13107, 5   ; body
+    dd -13107, 78643,-13107,  13107,111411, 13107, 5   ; head
+    dd -13107,     0,-13107,  -3277, 26214, -3277, 6   ; leg 1
+    dd   3277,     0,-13107,  13107, 26214, -3277, 6
+    dd -13107,     0,  3277,  -3277, 26214, 13107, 6
+    dd   3277,     0,  3277,  13107, 26214, 13107, 6
+mob_height_tab:
+    dd 121242, 55706, 111411          ; top of zombie / pig / creeper (16.16)
+mob_hx_tab:
+    dd 27525, 22938, 13107            ; half-width X (16.16)
+mob_hz_tab:
+    dd 16384, 55706, 13107            ; half-depth Z (16.16)
 
 msg_boot     db "[MC] boot", 10, 0
 msg_video    db "[MC] video ok", 10, 0

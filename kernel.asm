@@ -19,7 +19,9 @@ section .text
 %include "world.inc"
 %include "player.inc"
 %include "render.inc"
+%include "mobs.inc"
 %include "hud.inc"
+%include "inventory.inc"
 
 ; =====================================================================
 ;  entry point
@@ -64,10 +66,7 @@ _start:
     mov esi, msg_tex
     call debug_print
 
-    mov esi, hotbar_init
-    mov edi, hotbar
-    mov ecx, HOTBAR_N
-    rep movsb
+    call reset_inventory
     mov dword [hotbar_sel], 0
     mov dword [menu_sel], 0
     mov dword [state], STATE_PLAY
@@ -120,6 +119,8 @@ main_loop:
 
     cmp dword [state], STATE_MENU
     je .menu
+    cmp dword [state], STATE_INV
+    je .inv
 
     ; ---- ESC opens menu ----
     cmp byte [keys_press + 0x01], 0
@@ -135,6 +136,13 @@ main_loop:
     rep stosd
     jmp main_loop
 .no_esc:
+    ; ---- E opens inventory ----
+    cmp byte [keys_press + 0x12], 0
+    je .no_inv
+    mov byte [keys_press + 0x12], 0
+    call open_inventory
+    jmp main_loop
+.no_inv:
 
     call handle_input
     call update_camera
@@ -147,6 +155,7 @@ main_loop:
     mov [ph_cnt], ecx
 .ph_loop:
     call physics_tick
+    call update_mobs
     dec dword [ph_cnt]
     jnz .ph_loop
 
@@ -269,6 +278,27 @@ main_loop:
     mov dword [menu_shown], 1
     jmp main_loop
 
+; ---------------- inventory branch ----------------
+.inv:
+    ; close on E or ESC
+    cmp byte [keys_press + 0x12], 0
+    jne .inv_close
+    cmp byte [keys_press + 0x01], 0
+    je .inv_work
+.inv_close:
+    mov byte [keys_press + 0x12], 0
+    mov byte [keys_press + 0x01], 0
+    call close_inventory
+    jmp main_loop
+.inv_work:
+    call handle_inv_input
+    cmp dword [inv_dirty], 0
+    je main_loop
+    call draw_inventory
+    call fb_flip
+    mov dword [inv_dirty], 0
+    jmp main_loop
+
 main_idle:
     hlt
     jmp main_loop
@@ -281,6 +311,8 @@ new_world:
     call generate_world
     call build_faces
     call find_spawn
+    call reset_inventory
+    call spawn_mobs
     mov dword [player_vy], 0
     mov dword [player_yaw], 0
     mov dword [player_pitch], 0
@@ -296,6 +328,7 @@ new_world:
     rep stosd
     mov dword [mouse_dx], 0
     mov dword [mouse_dy], 0
+    mov dword [mouse_wheel], 0
     mov byte [mouse_lpress], 0
     mov byte [mouse_rpress], 0
     mov eax, COL_FOG_DAY
@@ -328,6 +361,9 @@ idtp:           resb 6
 mouse_state:    resb 1
                 resb 3
 mouse_pkt:      resb 4
+mouse_len:      resd 1
+mouse_id:       resd 1
+mouse_wheel:    resd 1
 mouse_dx:       resd 1
 mouse_dy:       resd 1
 mouse_lbtn:     resb 1
@@ -385,15 +421,17 @@ sg_out:         resd 1
 tp_px:          resd 1
 tp_rng:         resd 1
 tp_tile:        resd 1
+cur_fog:        resd 1
 base_pal:       resd 256
 fog_pal:        resd 6*8*256
-lut_pal:        resd 6*8*16*256          ; 48 pal rows x 16 tiles x 256 texel colors (768 KB)
-tex_atlas:      resb 65536
+lut_pal:        resd 6*8*NTILES*256      ; 48 pal rows x 32 tiles x 256 texel colors (1536 KB)
+tex_atlas:      resb NTILES * 256        ; 8 KB
 sky_grad:       resd SCREEN_H
 
 ; ---- world ----
 seed:           resd 1
 gen_counter:    resd 1
+gw_rng:         resd 1
 gw_z:           resd 1
 gw_x:           resd 1
 gw_h:           resd 1
@@ -499,13 +537,85 @@ underwater:     resb 1
 fog_state:      resb 1
                 resb 3
 hotbar_sel:     resd 1
-hotbar:         resb 9
-                resb 3
+inv:            resb INV_SIZE
 hit_x:          resd 1
 hit_y:          resd 1
 hit_z:          resd 1
 hit_dir:        resd 1
 hit_blk:        resd 1
+hit_t:          resd 1
+pk_t:           resd 1
+pk_ok:          resd 1
+mob_hit_t:      resd 1
+; ---- inventory UI state ----
+cur_x:          resd 1
+cur_y:          resd 1
+inv_hold:       resd 1
+inv_pal_scroll: resd 1
+inv_dirty:      resd 1
+hover_kind:     resd 1
+hover_slot:     resd 1
+hover_blk:      resd 1
+hg_rows:        resd 1
+hg_col:         resd 1
+ds_x:           resd 1
+ds_y:           resd 1
+ds_blk:         resd 1
+df_x:           resd 1
+df_y:           resd 1
+df_w:           resd 1
+df_h:           resd 1
+df_t:           resd 1
+df_c:           resd 1
+di_i:           resd 1
+di_blk:         resd 1
+; ---- mobs ----
+mobs:           resb MOB_N * MOB_STRIDE
+mob_rng:        resd 1
+mob_face_col:   resd 1
+mc_col:         resd 1
+mc_fogc:        resd 1
+mc_sh:          resd 1
+mc_fw:          resd 1
+mc_hw:          resd 1
+mc_out:         resd 1
+mc_ch:          resd 1
+rm_i:           resd 1
+rm_mob:         resd 1
+rm_bp:          resd 1
+rm_bn:          resd 1
+rm_x0:          resd 1
+rm_x1:          resd 1
+rm_y0:          resd 1
+rm_y1:          resd 1
+rm_z0:          resd 1
+rm_z1:          resd 1
+rm_col:         resd 1
+rm_dir:         resd 1
+rm_c:           resd 1
+rm_fz:          resd 1
+um_i:           resd 1
+um_ptr:         resd 1
+um_vx:          resd 1
+um_vz:          resd 1
+um_nx:          resd 1
+um_ny:          resd 1
+mpr_ptr:        resd 1
+mpr_try:        resd 1
+mpr_x:          resd 1
+mpr_z:          resd 1
+rc_ox:          resd 1
+rc_oy:          resd 1
+rc_oz:          resd 1
+rc_t:           resd 1
+rc_px:          resd 1
+rc_py:          resd 1
+rc_pz:          resd 1
+rc_step:        resd 1
+rc_i:           resd 1
+rc_ptr:         resd 1
+rc_ret:         resd 1
+atk_ptr:        resd 1
 pk_x:           resd 1
 pk_y:           resd 1
 pk_z:           resd 1

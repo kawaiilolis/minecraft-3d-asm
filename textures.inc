@@ -2,10 +2,12 @@
 ;  MINECRAFT 3D ASM - procedural textures, palettes, sky gradient
 ; =====================================================================
 
-; ---------------- base palette: 16 materials x 16 shades ----------------
+; ---------------- base palette: 24 materials x 10 compact shades ----------------
+; Pattern functions still return (mat*16 + shade) for readability; build_atlas
+; remaps them to compact index (mat*10 + shade*10>>4) < 240.
 build_base_pal:
     pushad
-    xor ebx, ebx                    ; m 0..15
+    xor ebx, ebx                    ; m 0..NMATS-1
 .m:
     movzx eax, byte [mat_rgb + ebx*3]
     mov [bp_r], eax
@@ -13,10 +15,10 @@ build_base_pal:
     mov [bp_g], eax
     movzx eax, byte [mat_rgb + ebx*3 + 2]
     mov [bp_b], eax
-    xor ecx, ecx                    ; s 0..15
+    xor ecx, ecx                    ; s 0..NMAT_SHADES-1
 .s:
     mov edi, 0x8000
-    imul edi, ecx, 0x0C4A
+    imul edi, ecx, 0x13B7
     add edi, 0x8000                 ; factor 0.5..1.22
     mov eax, [bp_r]
     imul eax, edi
@@ -45,14 +47,14 @@ build_base_pal:
 .b_ok:
     or esi, eax
     mov eax, ebx
-    shl eax, 4
+    imul eax, eax, NMAT_SHADES
     add eax, ecx
     mov [base_pal + eax*4], esi
     inc ecx
-    cmp ecx, 16
+    cmp ecx, NMAT_SHADES
     jl .s
     inc ebx
-    cmp ebx, 16
+    cmp ebx, NMATS
     jl .m
     popad
     ret
@@ -62,6 +64,7 @@ build_base_pal:
 build_fog_pal:
     pushad
     mov [fp_fog], eax
+    mov [cur_fog], eax
     xor ebx, ebx                    ; dir 0..5
 .dir:
     xor ebp, ebp                    ; level 0..7
@@ -145,11 +148,11 @@ build_fog_pal:
     inc ecx
     cmp ecx, 256
     jl .idx
-    ; ---- expand this palette row into the render LUT: 16 tiles x 256 texels ----
+    ; ---- expand this palette row into the render LUT: NTILES tiles x 256 texels ----
     mov edx, ebx
     shl edx, 3
     add edx, ebp
-    shl edx, 14
+    shl edx, 15                     ; NTILES*256 entries * 4 bytes = 32768 per palette row
     add edx, lut_pal
     xor eax, eax
 .lut_i:
@@ -157,7 +160,7 @@ build_fog_pal:
     mov ecx, [edi + ecx*4]
     mov [edx + eax*4], ecx
     inc eax
-    cmp eax, 16 * 256
+    cmp eax, NTILES * 256
     jl .lut_i
     inc ebp
     cmp ebp, 8
@@ -513,10 +516,240 @@ p_diamond:
     add eax, 208                    ; mat 13
     ret
 
+p_obsidian:
+    mov eax, ecx
+    shr eax, 3
+    and eax, 7
+    add eax, 7
+    mov edx, ecx
+    and edx, 7
+    jnz .ok
+    add eax, 3
+.ok:
+    mov edx, [tp_px]
+    xor edx, ebx
+    test edx, 3
+    jnz .ok2
+    add eax, 2
+.ok2:
+    and eax, 15
+    add eax, 14 * 16
+    ret
+
+p_glow:
+    mov eax, ecx
+    shr eax, 2
+    and eax, 3
+    add eax, 11
+    mov edx, [tp_px]
+    add edx, ebx
+    and edx, 7
+    cmp edx, 2
+    jae .n
+    add eax, 2
+.n:
+    cmp eax, 15
+    jle .ok
+    mov eax, 15
+.ok:
+    add eax, 15 * 16
+    ret
+
+p_ice:
+    mov eax, ecx
+    shr eax, 4
+    and eax, 3
+    add eax, 9
+    mov edx, [tp_px]
+    add edx, ebx
+    and edx, 7
+    jnz .n
+    add eax, 4
+.n:
+    cmp eax, 15
+    jle .ok
+    mov eax, 15
+.ok:
+    add eax, 16 * 16
+    ret
+
+p_clay:
+    mov eax, ebx
+    shr eax, 2
+    and eax, 3
+    add eax, 8
+    mov edx, ecx
+    shr edx, 5
+    and edx, 1
+    add eax, edx
+    add eax, 17 * 16
+    ret
+
+p_mossy:
+    mov eax, ebx
+    shr eax, 2
+    shl eax, 2
+    mov edx, [tp_px]
+    shr edx, 2
+    add eax, edx                    ; cobble cell 0..31
+    mov edx, eax
+    and edx, 7
+    cmp edx, 3
+    je .moss
+    imul eax, eax, 5
+    add eax, ecx
+    and eax, 7
+    add eax, 7
+    mov edx, [tp_px]
+    and edx, 3
+    jz .cseam
+    mov edx, ebx
+    and edx, 3
+    jnz .cok
+.cseam:
+    mov eax, 8 * 16 + 3
+    ret
+.cok:
+    cmp eax, 15
+    jle .ok
+    mov eax, 15
+.ok:
+    add eax, 8 * 16
+    ret
+.moss:
+    mov eax, ecx
+    shr eax, 3
+    and eax, 7
+    add eax, 7
+    add eax, 18 * 16
+    ret
+
+p_redwool:
+    mov eax, [tp_px]
+    shl eax, 1
+    add eax, ebx
+    add eax, ecx
+    shr eax, 2
+    and eax, 7
+    add eax, 7
+    mov edx, [tp_px]
+    xor edx, ebx
+    test edx, 2
+    jnz .n
+    add eax, 2
+.n:
+    cmp eax, 15
+    jle .ok
+    mov eax, 15
+.ok:
+    add eax, 19 * 16
+    ret
+
+p_bluewool:
+    mov eax, [tp_px]
+    shl eax, 1
+    add eax, ebx
+    add eax, ecx
+    shr eax, 2
+    and eax, 7
+    add eax, 7
+    mov edx, [tp_px]
+    xor edx, ebx
+    test edx, 2
+    jnz .n
+    add eax, 2
+.n:
+    cmp eax, 15
+    jle .ok
+    mov eax, 15
+.ok:
+    add eax, 20 * 16
+    ret
+
+p_pumpkin:
+    mov eax, [tp_px]
+    and eax, 3
+    jz .rib
+    and eax, 1
+    add eax, 9
+    jmp .sh
+.rib:
+    mov eax, 6
+.sh:
+    mov edx, ecx
+    and edx, 1
+    add eax, edx
+    add eax, 21 * 16
+    ret
+
+p_pumpkin_top:
+    mov eax, [tp_px]
+    sub eax, 7
+    iabs eax
+    mov edx, ebx
+    sub edx, 7
+    iabs edx
+    add eax, edx
+    and eax, 7
+    add eax, 7
+    mov edx, ecx
+    and edx, 1
+    add eax, edx
+    add eax, 21 * 16
+    ret
+
+p_books:
+    cmp ebx, 2
+    jl .plank
+    cmp ebx, 14
+    jge .plank
+    cmp ebx, 7
+    je .shelf
+    cmp ebx, 8
+    je .shelf
+    mov eax, [tp_px]
+    shr eax, 1
+    mov edx, eax
+    and edx, 3
+    jz .m19
+    cmp edx, 1
+    je .m20
+    cmp edx, 2
+    je .m12
+    mov eax, 23 * 16
+    jmp .shade
+.m19:
+    mov eax, 19 * 16
+    jmp .shade
+.m20:
+    mov eax, 20 * 16
+    jmp .shade
+.m12:
+    mov eax, 12 * 16
+.shade:
+    mov edx, ecx
+    and edx, 3
+    add eax, edx
+    add eax, 7
+    ret
+.plank:
+    mov eax, ecx
+    shr eax, 4
+    and eax, 3
+    add eax, 8
+    add eax, 7 * 16
+    ret
+.shelf:
+    mov eax, 7 * 16 + 3
+    ret
+
 tile_pat_tab:
     dd p_grass_top, p_grass_side, p_dirt, p_stone, p_cobble, p_sand
     dd p_wood_side, p_wood_top, p_leaves, p_planks, p_water, p_bedrock
     dd p_snow, p_brick, p_gold, p_diamond
+    dd p_obsidian, p_glow, p_ice, p_clay, p_mossy, p_redwool
+    dd p_bluewool, p_pumpkin, p_pumpkin_top, p_books
+    dd p_stone, p_stone, p_stone, p_stone, p_stone, p_stone
 
 ; ---------------- atlas generation ----------------
 build_atlas:
@@ -524,9 +757,9 @@ build_atlas:
     ; clear atlas
     mov edi, tex_atlas
     xor eax, eax
-    mov ecx, 65536 / 4
+    mov ecx, NTILES * 256 / 4
     rep stosd
-    mov dword [tp_tile], 0          ; tile 0..15
+    mov dword [tp_tile], 0          ; tile 0..NTILES-1
 .tile:
     mov dword [tp_rng], 0x12345
     mov eax, [tp_tile]
@@ -554,11 +787,19 @@ build_atlas:
     mov edi, [tp_tile]
     mov edx, [tile_pat_tab + edi*4]
     push esi
-    call edx                        ; EAX = palette index
+    call edx                        ; EAX = mat*16 + shade (0..383)
     pop esi
-    cmp eax, 255
-    jbe .ok
-    mov eax, 0
+    ; compact palette index: mat*10 + (shade*10>>4)  (0..239)
+    mov edx, eax
+    shr eax, 4                      ; mat
+    and edx, 15                     ; shade
+    imul eax, eax, NMAT_SHADES
+    imul edx, edx, NMAT_SHADES
+    shr edx, 4
+    add eax, edx
+    cmp eax, NMATS * NMAT_SHADES
+    jb .ok
+    xor eax, eax
 .ok:
     mov [esi], al
     inc esi
@@ -569,7 +810,7 @@ build_atlas:
     cmp ebp, 16
     jl .py
     inc dword [tp_tile]
-    cmp dword [tp_tile], 16
+    cmp dword [tp_tile], NTILES
     jl .tile
     popad
     ret

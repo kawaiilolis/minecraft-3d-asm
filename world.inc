@@ -276,6 +276,15 @@ gen_column:
 .cap_ok:
     mov [gw_h], eax
 
+    ; per-column ore RNG seed (fast replacement for hash3 per block)
+    push eax
+    mov eax, [gw_x]
+    mov ecx, [gw_z]
+    call hash2
+    or eax, 1
+    mov [gw_rng], eax
+    pop eax
+
     ; base index = (z*WORLD_X + x)*WORLD_Y
     mov eax, [gw_z]
     shl eax, WORLD_XS
@@ -334,17 +343,12 @@ gen_column:
     jmp .store
 .deep:
     mov edx, BLK_STONE
-    ; ore chance via hash3(x, y, z)
-    push eax
-    push ebx
-    push edx
-    mov eax, [gw_x]
-    mov ecx, [gw_z]
-    call hash3
-    mov ecx, eax
-    pop edx
-    pop ebx
-    pop eax
+    ; ore chance via per-column LCG (keeps EAX=world index intact)
+    mov ecx, [gw_rng]
+    imul ecx, ecx, 1664525
+    add ecx, 1013904223
+    mov [gw_rng], ecx
+    shr ecx, 16
     and ecx, 0x7FF
     jz .ore_diamond
     cmp ecx, 1

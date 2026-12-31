@@ -19,10 +19,10 @@ RENDER_HALF_H equ RENDER_H / 2       ; 192
 RENDER_FOCAL equ 256 * 65536         ; 16.16 pixels: 90 deg HFOV (same as 512 px focal at 1024 wide)
 
 ; ---- world ----
-WORLD_X     equ 128
-WORLD_Y     equ 48
-WORLD_Z     equ 128
-WORLD_XS    equ 7                     ; log2(WORLD_X)
+WORLD_X     equ 256
+WORLD_Y     equ 64
+WORLD_Z     equ 256
+WORLD_XS    equ 8                     ; log2(WORLD_X)
 WORLD_SIZE  equ WORLD_X * WORLD_Y * WORLD_Z
 SEA_Y       equ 19                    ; highest water block y (surface at y=20.0)
 FOG_FULL_Y  equ 56                    ; camera-space depth (blocks) where fog is 100%
@@ -52,7 +52,16 @@ BLK_SNOW    equ 11
 BLK_BRICK   equ 12
 BLK_GOLD    equ 13
 BLK_DIAMOND equ 14
-NUM_BLOCKS  equ 15
+BLK_OBSIDIAN equ 15
+BLK_GLOW     equ 16
+BLK_ICE      equ 17
+BLK_CLAY     equ 18
+BLK_MOSSY    equ 19
+BLK_RED      equ 20
+BLK_BLUE     equ 21
+BLK_PUMPKIN  equ 22
+BLK_BOOKS    equ 23
+NUM_BLOCKS  equ 24
 
 ; ---- texture tiles ----
 T_GRASS_TOP  equ 0
@@ -71,6 +80,19 @@ T_SNOW       equ 12
 T_BRICK      equ 13
 T_GOLD       equ 14
 T_DIAMOND    equ 15
+T_OBSIDIAN   equ 16
+T_GLOW       equ 17
+T_ICE        equ 18
+T_CLAY       equ 19
+T_MOSSY      equ 20
+T_RED        equ 21
+T_BLUE       equ 22
+T_PUMPKIN    equ 23
+T_PUMPKIN_TOP equ 24
+T_BOOKS      equ 25
+NTILES       equ 32                   ; tile slots in atlas/LUT (power of 2)
+NMATS        equ 24
+NMAT_SHADES  equ 10                   ; compact palette: 24 mats x 10 shades = 240 entries
 
 ; ---- palette materials ----
 MAT_STONE   equ 0
@@ -87,6 +109,16 @@ MAT_SNOW    equ 10
 MAT_BRICK   equ 11
 MAT_GOLD    equ 12
 MAT_DIAMOND equ 13
+MAT_OBSIDIAN equ 14
+MAT_GLOW    equ 15
+MAT_ICE     equ 16
+MAT_CLAY    equ 17
+MAT_MOSS    equ 18
+MAT_RED     equ 19
+MAT_BLUE    equ 20
+MAT_PUMPKIN equ 21
+MAT_DARKWOOD equ 22
+MAT_PAPER   equ 23
 
 ; ---- face structure (8 bytes) ----
 FACE_SIZE   equ 8
@@ -96,7 +128,7 @@ F_Z         equ 2
 F_BLK       equ 3
 F_DIR       equ 4
 F_TILE      equ 5
-MAX_FACES   equ 131072
+MAX_FACES   equ 524288
 
 ; ---- face directions ----
 DIR_PX  equ 0
@@ -109,9 +141,55 @@ DIR_NZ  equ 5
 ; ---- game state ----
 STATE_PLAY equ 0
 STATE_MENU equ 1
+STATE_INV  equ 2
 
-; ---- hotbar ----
+; ---- inventory / hotbar ----
 HOTBAR_N    equ 9
+INV_SIZE    equ 36
+hotbar      equ inv                ; hotbar slots are inv[0..8]
+
+; ---- inventory UI layout ----
+INV_PANEL_X   equ 132
+INV_PANEL_Y   equ 64
+INV_PANEL_W   equ 760
+INV_PANEL_H   equ 640
+INV_SLOT      equ 44
+INV_PITCH     equ 48
+INV_GX        equ 410
+INV_PAL_Y     equ 150
+INV_PAL_ROWS  equ 2
+INV_PAL_VIS   equ INV_PAL_ROWS * 9          ; 18
+INV_PAL_MAX   equ (NUM_BLOCKS - 1) - INV_PAL_VIS ; 5
+INV_STO_Y     equ 286
+INV_HOT_Y     equ 470
+INV_STEVE_X   equ 196
+INV_STEVE_Y   equ 144
+INV_STEVE_PW  equ 208
+INV_STEVE_PH  equ 360
+INV_STEVE_PX  equ 156
+INV_STEVE_PY  equ 132
+INV_CUR_SPEED equ 2                         ; screen px per mouse count
+
+; ---- mobs ----
+MOB_N       equ 12
+MOB_STRIDE  equ 48
+MOB_MX      equ 0
+MOB_MY      equ 4
+MOB_MZ      equ 8
+MOB_VY      equ 12
+MOB_YAW     equ 16
+MOB_HP      equ 20
+MOB_TYPE    equ 24
+MOB_STATE   equ 28
+MOB_TIMER   equ 32
+MOB_HURT    equ 36
+MOB_KVX     equ 40
+MOB_KVZ     equ 44
+MOB_SPEED   equ 1500               ; walk speed 16.16 blocks/tick
+MOB_GRAV    equ 183
+MOB_MAXFALL equ 11796
+MOB_BOX_SIZE equ 28                ; 7 dwords per box entry
+MOB_DRAW_Z  equ 48 * 65536
 
 ; ---- contiguous camera basis vectors (see .bss order) ----
 cam_R       equ cam_rx

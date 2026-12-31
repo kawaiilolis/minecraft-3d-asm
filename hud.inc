@@ -462,7 +462,7 @@ draw_held:
     mov ecx, eax
     movzx eax, byte [block_tile_side + ecx]
     shl eax, 10
-    add eax, lut_pal + (DIR_NX * 8) * 16384
+    add eax, lut_pal + (DIR_NX * 8) * 32768
     mov [hp_pal], eax
     mov dword [hp_ox], HOLD_CX - HOLD_W
     mov dword [hp_oy], HOLD_Y0 + HOLD_TH
@@ -476,7 +476,7 @@ draw_held:
     mov ecx, [hp_blk]
     movzx eax, byte [block_tile_side + ecx]
     shl eax, 10
-    add eax, lut_pal + (DIR_PZ * 8) * 16384
+    add eax, lut_pal + (DIR_PZ * 8) * 32768
     mov [hp_pal], eax
     mov dword [hp_ox], HOLD_CX
     mov dword [hp_oy], HOLD_Y0 + 2 * HOLD_TH
@@ -490,7 +490,7 @@ draw_held:
     mov ecx, [hp_blk]
     movzx eax, byte [block_tile_top + ecx]
     shl eax, 10
-    add eax, lut_pal + (DIR_PY * 8) * 16384
+    add eax, lut_pal + (DIR_PY * 8) * 32768
     mov [hp_pal], eax
     mov dword [hp_ox], HOLD_CX
     mov dword [hp_oy], HOLD_Y0

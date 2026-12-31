@@ -104,6 +104,36 @@ handle_input:
     inc ecx
     cmp ecx, HOTBAR_N
     jl .hk
+    ; ---- mouse wheel cycles hotbar selection ----
+    mov eax, [mouse_wheel]
+    mov dword [mouse_wheel], 0
+    test eax, eax
+    jz .no_wheel
+    mov ecx, [hotbar_sel]
+.wl:
+    test eax, eax
+    js .wl_down
+    dec ecx
+    jns .wl_step
+    mov ecx, HOTBAR_N - 1
+    jmp .wl_step
+.wl_down:
+    inc ecx
+    cmp ecx, HOTBAR_N
+    jl .wl_step
+    xor ecx, ecx
+.wl_step:
+    test eax, eax
+    js .wl_inc
+    dec eax
+    jmp .wl_next
+.wl_inc:
+    inc eax
+.wl_next:
+    test eax, eax
+    jnz .wl
+    mov [hotbar_sel], ecx
+.no_wheel:
     ; ---- F: toggle fly ----
     cmp byte [keys_press + 0x21], 0
     je .no_fly
@@ -111,7 +141,7 @@ handle_input:
     xor byte [fly_mode], 1
     mov dword [player_vy], 0
 .no_fly:
-    ; ---- break: mouse left or Q ----
+    ; ---- attack / break: mouse left or Q ----
     cmp byte [mouse_lpress], 0
     jne .do_break
     cmp byte [keys_press + 0x10], 0
@@ -120,8 +150,22 @@ handle_input:
 .do_break:
     mov byte [mouse_lpress], 0
     call pick_block
+    mov [pk_ok], eax
     test eax, eax
-    jz .no_break
+    jnz .pb_t_ok
+    mov dword [hit_t], 0x7FFFFFFF
+.pb_t_ok:
+    call raycast_mob
+    test eax, eax
+    js .try_block
+    mov ecx, [mob_hit_t]
+    cmp ecx, [hit_t]
+    jge .try_block
+    call attack_mob
+    jmp .no_break
+.try_block:
+    cmp dword [pk_ok], 0
+    je .no_break
     mov eax, [hit_x]
     mov ebx, [hit_y]
     mov ecx, [hit_z]
@@ -129,13 +173,9 @@ handle_input:
     call set_block
     call build_faces
 .no_break:
-    ; ---- place: mouse right or E ----
+    ; ---- place: mouse right only ----
     cmp byte [mouse_rpress], 0
-    jne .do_place
-    cmp byte [keys_press + 0x12], 0
     je .no_place
-    mov byte [keys_press + 0x12], 0
-.do_place:
     mov byte [mouse_rpress], 0
     call place_block
 .no_place:
@@ -560,6 +600,7 @@ pick_block:
     mov eax, [pk_tmz]
     mov ebx, 2
 .c2:
+    mov [pk_t], eax
     cmp eax, 6 * 65536
     jg .miss
     cmp ebx, 0
@@ -637,6 +678,8 @@ pick_block:
     mov edx, [pk_face]
     mov [hit_dir], edx
     mov [hit_blk], edi
+    mov edx, [pk_t]
+    mov [hit_t], edx
     popfd
     popad
     mov eax, 1
@@ -645,6 +688,7 @@ pick_block:
     dec ecx
     jnz .step
 .miss:
+    mov dword [hit_t], 0x7FFFFFFF
     popfd
     popad
     xor eax, eax

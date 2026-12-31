@@ -761,6 +761,7 @@ render_frame:
     mov [water_off_v], eax
     mov byte [rt_pass], 0
     call render_pass
+    call render_mobs
     mov byte [rt_pass], 1
     call render_pass
     call draw_highlight
@@ -1104,7 +1105,7 @@ render_pass:
     cmp eax, [fb_thr]
     jg .next_face
 
-    ; palette LUT base pointer: lut_pal + (dir*8 + fog)*16384 + tile*1024
+    ; palette LUT base pointer: lut_pal + (dir*8 + fog)*32768 + tile*1024
     mov eax, [fb_ccz]
     sar eax, 16
     sub eax, 14
@@ -1121,7 +1122,7 @@ render_pass:
     mov edx, [fb_dir]
     shl edx, 3
     add edx, eax                    ; palette row 0..47
-    shl edx, 12                     ; * 4096 entries
+    shl edx, 13                     ; * 8192 entries (NTILES 32 x 256), byte offset applied after add
     mov ebx, [fb_faceptr]
     movzx eax, byte [ebx+F_TILE]
     shl eax, 8                      ; * 256 entries

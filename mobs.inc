@@ -1,0 +1,951 @@
+; =====================================================================
+;  MINECRAFT 3D ASM - mobs: LCG rng, spawn, wander AI, knockback,
+;  ray pick, attack, box rendering (reuses render.inc macros)
+;  Included AFTER render.inc (needs EDGE_SETUP/SCAN_SEG/CLIP_POLY/etc.)
+; =====================================================================
+
+mob_rand:
+    mov eax, [mob_rng]
+    imul eax, eax, 1664525
+    add eax, 1013904223
+    mov [mob_rng], eax
+    ret
+
+; ---------------- place one mob at a random spot near the player ----------------
+; EDI = mob pointer. Keeps MOB_TYPE, resets the rest. Clobbers all.
+mob_place_random:
+    mov [mpr_ptr], edi
+    mov dword [mpr_try], 32
+.retry:
+    call mob_rand
+    mov ecx, eax
+    and ecx, 31
+    sub ecx, 16                     ; dx blocks -16..15
+    mov ebx, eax
+    shr ebx, 5
+    and ebx, 31
+    sub ebx, 16                     ; dz blocks -16..15
+    mov eax, ecx
+    iabs eax
+    cmp eax, 4
+    jge .dist_ok
+    mov eax, ebx
+    iabs eax
+    cmp eax, 4
+    jl .next
+.dist_ok:
+    ; x block
+    mov eax, [player_x]
+    sar eax, 16
+    add eax, ecx
+    cmp eax, 2
+    jge .xlo_ok
+    mov eax, 2
+.xlo_ok:
+    cmp eax, WORLD_X - 3
+    jle .xhi_ok
+    mov eax, WORLD_X - 3
+.xhi_ok:
+    mov [mpr_x], eax
+    ; z block
+    mov eax, [player_z]
+    sar eax, 16
+    add eax, ebx
+    cmp eax, 2
+    jge .zlo_ok
+    mov eax, 2
+.zlo_ok:
+    cmp eax, WORLD_Z - 3
+    jle .zhi_ok
+    mov eax, WORLD_Z - 3
+.zhi_ok:
+    mov [mpr_z], eax
+    ; scan down for top non-air
+    mov ebx, WORLD_Y - 4
+.scan:
+    mov eax, [mpr_x]
+    mov ecx, [mpr_z]
+    call get_block
+    test al, al
+    jnz .found
+    dec ebx
+    jns .scan
+    jmp .next
+.found:
+    cmp al, BLK_WATER
+    je .next
+    cmp al, BLK_LEAVES
+    je .next
+    cmp ebx, SEA_Y + 1
+    jl .next
+    ; headroom: block above must be air
+    mov eax, [mpr_x]
+    mov ecx, [mpr_z]
+    inc ebx
+    call get_block
+    dec ebx
+    test al, al
+    jnz .next
+    ; place
+    mov edi, [mpr_ptr]
+    mov dword [edi + MOB_VY], 0
+    mov dword [edi + MOB_HP], 20
+    mov dword [edi + MOB_STATE], 1
+    mov dword [edi + MOB_HURT], 0
+    mov dword [edi + MOB_KVX], 0
+    mov dword [edi + MOB_KVZ], 0
+    lea eax, [ebx + 1]
+    shl eax, 16
+    mov [edi + MOB_MY], eax
+    call mob_rand
+    mov ecx, eax
+    mov edx, [mpr_x]
+    shl edx, 16
+    mov esi, ecx
+    and esi, 0xFFFF
+    add edx, esi
+    mov [edi + MOB_MX], edx
+    shr ecx, 16
+    mov edx, [mpr_z]
+    shl edx, 16
+    add edx, ecx
+    mov [edi + MOB_MZ], edx
+    call mob_rand
+    mov ecx, eax
+    shr ecx, 4
+    and ecx, 3
+    shl ecx, 14
+    mov [edi + MOB_YAW], ecx
+    shr eax, 8
+    and eax, 127
+    add eax, 90
+    mov [edi + MOB_TIMER], eax
+    ret
+.next:
+    dec dword [mpr_try]
+    jnz .retry
+    ; fallback: drop next to the player
+    mov edi, [mpr_ptr]
+    mov eax, [player_x]
+    add eax, 8 * 65536
+    mov [edi + MOB_MX], eax
+    mov eax, [player_y]
+    mov [edi + MOB_MY], eax
+    mov eax, [player_z]
+    mov [edi + MOB_MZ], eax
+    mov dword [edi + MOB_VY], 0
+    mov dword [edi + MOB_HP], 20
+    mov dword [edi + MOB_STATE], 1
+    mov dword [edi + MOB_HURT], 0
+    mov dword [edi + MOB_KVX], 0
+    mov dword [edi + MOB_KVZ], 0
+    mov dword [edi + MOB_YAW], 0
+    mov dword [edi + MOB_TIMER], 120
+    ret
+
+; ---------------- spawn all mobs around the player ----------------
+spawn_mobs:
+    pushad
+    mov eax, [ticks]
+    imul eax, eax, 2654435761
+    xor eax, 0x5A17C0DE
+    or eax, 1
+    mov [mob_rng], eax
+    mov dword [um_i], 0
+.sm:
+    mov eax, [um_i]
+    imul eax, eax, MOB_STRIDE
+    add eax, mobs
+    mov edi, eax
+    mov eax, [um_i]
+    xor edx, edx
+    mov ecx, 3
+    div ecx
+    mov [edi + MOB_TYPE], edx
+    call mob_place_random
+    inc dword [um_i]
+    cmp dword [um_i], MOB_N
+    jl .sm
+    popad
+    ret
+
+; ---------------- per physics tick (10 ms) mob AI ----------------
+update_mobs:
+    pushad
+    mov dword [um_i], 0
+.loop:
+    mov eax, [um_i]
+    imul eax, eax, MOB_STRIDE
+    add eax, mobs
+    mov [um_ptr], eax
+    cmp dword [eax + MOB_STATE], 0
+    jne .alive
+    ; dead: countdown then respawn
+    dec dword [eax + MOB_TIMER]
+    jg .next
+    mov edi, eax
+    call mob_place_random
+    jmp .next
+.alive:
+    cmp dword [eax + MOB_HURT], 0
+    je .no_hurt
+    dec dword [eax + MOB_HURT]
+.no_hurt:
+    ; ---- knockback X ----
+    mov ecx, [eax + MOB_KVX]
+    test ecx, ecx
+    jz .kb_z
+    mov edx, [eax + MOB_MX]
+    add edx, ecx
+    mov [um_nx], edx
+    mov eax, edx
+    mov ecx, [um_ptr]
+    mov ebx, [ecx + MOB_MY]
+    mov ecx, [ecx + MOB_MZ]
+    call collides
+    mov ecx, [um_ptr]
+    test eax, eax
+    jz .kb_x_ok
+    mov dword [ecx + MOB_KVX], 0
+    jmp .kb_z
+.kb_x_ok:
+    mov eax, [um_nx]
+    mov [ecx + MOB_MX], eax
+.kb_z:
+    mov eax, [um_ptr]
+    mov ecx, [eax + MOB_KVZ]
+    test ecx, ecx
+    jz .kb_decay
+    mov edx, [eax + MOB_MZ]
+    add edx, ecx
+    mov [um_ny], edx
+    mov ebx, [eax + MOB_MY]
+    mov eax, [eax + MOB_MX]
+    mov ecx, edx
+    call collides
+    mov ecx, [um_ptr]
+    test eax, eax
+    jz .kb_z_ok
+    mov dword [ecx + MOB_KVZ], 0
+    jmp .kb_decay
+.kb_z_ok:
+    mov eax, [um_ny]
+    mov [ecx + MOB_MZ], eax
+.kb_decay:
+    mov eax, [um_ptr]
+    mov ecx, [eax + MOB_KVX]
+    imul ecx, ecx, 3
+    sar ecx, 2
+    mov [eax + MOB_KVX], ecx
+    mov ecx, [eax + MOB_KVZ]
+    imul ecx, ecx, 3
+    sar ecx, 2
+    mov [eax + MOB_KVZ], ecx
+    ; ---- wander timer ----
+    dec dword [eax + MOB_TIMER]
+    jg .ai_move
+.pick:
+    call mob_rand
+    shr eax, 4
+    and eax, 3
+    shl eax, 14
+    mov ecx, [um_ptr]
+    mov [ecx + MOB_YAW], eax
+    call mob_rand
+    and eax, 127
+    add eax, 90
+    mov ecx, [um_ptr]
+    mov [ecx + MOB_TIMER], eax
+    ; avoid water ahead (0.8 blocks forward, body height)
+    mov eax, [ecx + MOB_YAW]
+    call sin16
+    imul eax, eax, 52429
+    sar eax, 16
+    mov ecx, [um_ptr]
+    add eax, [ecx + MOB_MX]
+    sar eax, 16
+    mov [um_nx], eax
+    mov eax, [ecx + MOB_YAW]
+    call cos16
+    imul eax, eax, 52429
+    sar eax, 16
+    mov ecx, [um_ptr]
+    add eax, [ecx + MOB_MZ]
+    sar eax, 16
+    mov [um_ny], eax
+    mov ebx, [ecx + MOB_MY]
+    add ebx, 32768
+    sar ebx, 16
+    mov eax, [um_nx]
+    mov ecx, [um_ny]
+    call get_block
+    cmp al, BLK_WATER
+    jne .ai_move
+    mov ecx, [um_ptr]
+    mov dword [ecx + MOB_TIMER], 1
+    jmp .next
+.ai_move:
+    mov ecx, [um_ptr]
+    mov eax, [ecx + MOB_YAW]
+    call sin16
+    imul eax, eax, MOB_SPEED
+    sar eax, 16
+    mov [um_vx], eax
+    mov eax, [ecx + MOB_YAW]
+    call cos16
+    imul eax, eax, MOB_SPEED
+    sar eax, 16
+    mov [um_vz], eax
+    ; ---- move X ----
+    mov eax, [um_vx]
+    test eax, eax
+    jz .mx_done
+    mov ecx, [um_ptr]
+    add eax, [ecx + MOB_MX]
+    mov [um_nx], eax
+    mov ebx, [ecx + MOB_MY]
+    mov ecx, [ecx + MOB_MZ]
+    call collides
+    mov ecx, [um_ptr]
+    test eax, eax
+    jz .mx_ok
+    mov dword [ecx + MOB_TIMER], 1
+    jmp .mx_done
+.mx_ok:
+    mov eax, [um_nx]
+    mov [ecx + MOB_MX], eax
+.mx_done:
+    ; ---- move Z ----
+    mov eax, [um_vz]
+    test eax, eax
+    jz .mz_done
+    mov ecx, [um_ptr]
+    add eax, [ecx + MOB_MZ]
+    mov [um_ny], eax
+    mov eax, [ecx + MOB_MX]
+    mov ebx, [ecx + MOB_MY]
+    mov ecx, [um_ny]
+    call collides
+    mov ecx, [um_ptr]
+    test eax, eax
+    jz .mz_ok
+    mov dword [ecx + MOB_TIMER], 1
+    jmp .mz_done
+.mz_ok:
+    mov eax, [um_ny]
+    mov [ecx + MOB_MZ], eax
+.mz_done:
+    ; ---- gravity ----
+    mov ecx, [um_ptr]
+    mov eax, [ecx + MOB_VY]
+    sub eax, MOB_GRAV
+    cmp eax, -MOB_MAXFALL
+    jge .vy_ok
+    mov eax, -MOB_MAXFALL
+.vy_ok:
+    mov [ecx + MOB_VY], eax
+    mov ebx, [ecx + MOB_MY]
+    add ebx, eax
+    mov [um_ny], ebx
+    mov eax, [ecx + MOB_MX]
+    mov ecx, [ecx + MOB_MZ]
+    call collides
+    test eax, eax
+    jz .fall_ok
+    mov ecx, [um_ptr]
+    cmp dword [ecx + MOB_VY], 0
+    jge .ceil
+    mov eax, [um_ny]
+    sar eax, 16
+    inc eax
+    shl eax, 16
+    mov [ecx + MOB_MY], eax
+    mov dword [ecx + MOB_VY], 0
+    jmp .next
+.ceil:
+    mov dword [ecx + MOB_VY], 0
+    jmp .next
+.fall_ok:
+    mov ecx, [um_ptr]
+    mov eax, [um_ny]
+    mov [ecx + MOB_MY], eax
+.next:
+    inc dword [um_i]
+    cmp dword [um_i], MOB_N
+    jl .loop
+    popad
+    ret
+
+; ---------------- mob ray pick (50 samples x 0.1 block, reach 5) ----------------
+; -> EAX = mob index or -1; [mob_hit_t] = sample t (16.16)
+raycast_mob:
+    pushad
+    mov eax, [player_x]
+    mov [rc_ox], eax
+    mov eax, [player_y]
+    add eax, 0x19EB8
+    mov [rc_oy], eax
+    mov eax, [player_z]
+    mov [rc_oz], eax
+    mov dword [rc_step], 1
+.step:
+    mov ecx, [rc_step]
+    cmp ecx, 50
+    jg .miss
+    imul ecx, ecx, 6554
+    mov [rc_t], ecx
+    mov eax, [cam_fx]
+    imul dword [rc_t]
+    shrd eax, edx, 16
+    add eax, [rc_ox]
+    mov [rc_px], eax
+    mov eax, [cam_fy]
+    imul dword [rc_t]
+    shrd eax, edx, 16
+    add eax, [rc_oy]
+    mov [rc_py], eax
+    mov eax, [cam_fz]
+    imul dword [rc_t]
+    shrd eax, edx, 16
+    add eax, [rc_oz]
+    mov [rc_pz], eax
+    mov dword [rc_i], 0
+.mob:
+    mov eax, [rc_i]
+    cmp eax, MOB_N
+    jge .next_step
+    imul eax, eax, MOB_STRIDE
+    add eax, mobs
+    mov [rc_ptr], eax
+    cmp dword [eax + MOB_STATE], 0
+    je .next_mob
+    mov edx, [eax + MOB_TYPE]
+    ; X extent
+    mov ecx, [mob_hx_tab + edx*4]
+    mov esi, [rc_px]
+    sub esi, [eax + MOB_MX]
+    mov edi, esi
+    sar edi, 31
+    xor esi, edi
+    sub esi, edi
+    cmp esi, ecx
+    jg .next_mob
+    ; Z extent
+    mov ecx, [mob_hz_tab + edx*4]
+    mov esi, [rc_pz]
+    sub esi, [eax + MOB_MZ]
+    mov edi, esi
+    sar edi, 31
+    xor esi, edi
+    sub esi, edi
+    cmp esi, ecx
+    jg .next_mob
+    ; Y extent [my, my+height]
+    mov esi, [rc_py]
+    mov edi, esi
+    sub edi, [eax + MOB_MY]
+    js .next_mob
+    mov ecx, [mob_height_tab + edx*4]
+    cmp edi, ecx
+    jg .next_mob
+    ; hit
+    mov eax, [rc_i]
+    mov ecx, [rc_t]
+    mov [mob_hit_t], ecx
+    mov [rc_ret], eax
+    popad
+    mov eax, [rc_ret]
+    ret
+.next_mob:
+    inc dword [rc_i]
+    jmp .mob
+.next_step:
+    inc dword [rc_step]
+    jmp .step
+.miss:
+    mov dword [mob_hit_t], 0x7FFFFFFF
+    popad
+    mov eax, -1
+    ret
+
+; ---------------- attack a mob (EAX = index) ----------------
+attack_mob:
+    pushad
+    imul eax, eax, MOB_STRIDE
+    add eax, mobs
+    mov [atk_ptr], eax
+    sub dword [eax + MOB_HP], 4
+    mov dword [eax + MOB_HURT], 15
+    mov ecx, [cam_fx]
+    sar ecx, 2
+    mov [eax + MOB_KVX], ecx
+    mov ecx, [cam_fz]
+    sar ecx, 2
+    mov [eax + MOB_KVZ], ecx
+    cmp dword [eax + MOB_HP], 0
+    jg .alive
+    mov dword [eax + MOB_HP], 0
+    mov dword [eax + MOB_STATE], 0
+    mov dword [eax + MOB_TIMER], 600
+    mov dword [eax + MOB_KVX], 0
+    mov dword [eax + MOB_KVZ], 0
+    mov dword [eax + MOB_HURT], 0
+.alive:
+    popad
+    ret
+
+; ---------------- face color: hurt flash, face shade, fog ----------------
+; EAX=base color, EBX=dir, ECX=camera depth (16.16), EDX=hurt (0..15)
+; -> [mob_face_col]
+mob_face_color:
+    pushad
+    mov [mc_col], eax
+    ; fog level from depth (same curve as render_pass)
+    mov eax, ecx
+    sar eax, 16
+    sub eax, 14
+    jle .f0
+    imul eax, eax, 43
+    shr eax, 8
+    cmp eax, 7
+    jle .fok
+    mov eax, 7
+    jmp .fok
+.f0:
+    xor eax, eax
+.fok:
+    mov eax, [fog_w + eax*4]
+    mov [mc_fw], eax
+    mov eax, [face_shade32 + ebx*4]
+    mov [mc_sh], eax
+    mov eax, [cur_fog]
+    mov [mc_fogc], eax
+    mov eax, edx
+    imul eax, eax, 14
+    mov [mc_hw], eax
+    mov dword [mc_out], 0
+    mov dword [mc_ch], 0
+.ch:
+    mov ecx, [mc_ch]
+    shl ecx, 3
+    mov eax, 16
+    sub eax, ecx
+    mov ecx, eax                    ; cl = shift (16 / 8 / 0)
+    mov eax, [mc_col]
+    shr eax, cl
+    and eax, 255
+    ; hurt flash toward 0xFF6060
+    mov edx, [mc_hw]
+    test edx, edx
+    jz .no_flash
+    mov esi, 96
+    cmp dword [mc_ch], 0
+    jne .tgt_ok
+    mov esi, 255
+.tgt_ok:
+    sub esi, eax
+    imul esi, edx
+    sar esi, 8
+    add eax, esi
+.no_flash:
+    ; face shade
+    imul eax, [mc_sh]
+    shr eax, 16
+    ; fog
+    mov edx, [mc_fogc]
+    shr edx, cl
+    and edx, 255
+    sub edx, eax
+    imul edx, [mc_fw]
+    sar edx, 16
+    add eax, edx
+    ; clamp 0..255
+    test eax, eax
+    jns .cl_hi
+    xor eax, eax
+.cl_hi:
+    cmp eax, 255
+    jle .cl_ok
+    mov eax, 255
+.cl_ok:
+    shl eax, cl
+    or [mc_out], eax
+    inc dword [mc_ch]
+    cmp dword [mc_ch], 3
+    jl .ch
+    mov eax, [mc_out]
+    mov [mob_face_col], eax
+    popad
+    ret
+
+; ---------------- rasterize clipped polygon in clip_src / clip_n ----------------
+raster_clip_buf:
+    pushad
+    mov dword [fb_c], 0
+.proj:
+    mov eax, [fb_c]
+    imul eax, eax, NV_SIZE
+    mov esi, [clip_src]
+    add esi, eax
+    lea edi, [proj_buf + eax]
+    PROJ_VERT
+    inc dword [fb_c]
+    mov eax, [fb_c]
+    cmp eax, [clip_n]
+    jl .proj
+
+    mov dword [fb_c], 2
+.tri:
+    mov eax, [fb_c]
+    cmp eax, [clip_n]
+    jge .done
+    mov esi, proj_buf
+    mov ecx, eax
+    dec ecx
+    imul ecx, ecx, NV_SIZE
+    add ecx, proj_buf
+    mov edi, ecx
+    imul eax, eax, NV_SIZE
+    add eax, proj_buf
+    mov ebp, eax
+    ; sort pointers by sy ascending (esi <= edi <= ebp)
+    mov eax, [esi+4]
+    cmp eax, [edi+4]
+    jle .ts01
+    xchg esi, edi
+.ts01:
+    mov eax, [edi+4]
+    cmp eax, [ebp+4]
+    jle .ts12
+    xchg edi, ebp
+.ts12:
+    mov eax, [esi+4]
+    cmp eax, [edi+4]
+    jle .ts01b
+    xchg esi, edi
+.ts01b:
+    mov eax, [esi+4]
+    cmp eax, [ebp+4]
+    jge .tnext
+    mov [tri_v0], esi
+    mov [tri_v1], edi
+    mov [tri_v2], ebp
+    mov dword [tri_slopes], 0
+    ; e02 always
+    mov edi, ebp
+    mov ebx, edge_02
+    EDGE_SETUP
+    ; upper segment
+    mov esi, [tri_v0]
+    mov edi, [tri_v1]
+    mov eax, [esi+4]
+    cmp eax, [edi+4]
+    jge .tnou
+    mov ebx, edge_01
+    EDGE_SETUP
+    mov eax, [tri_v0]
+    mov eax, [eax+4]
+    add eax, 32767
+    sar eax, 16
+    mov [seg_ys], eax
+    mov eax, [tri_v1]
+    mov eax, [eax+4]
+    add eax, 32767
+    sar eax, 16
+    mov [seg_ye], eax
+    mov dword [seg_e1], edge_01
+    mov dword [seg_e2], edge_02
+    SCAN_SEG
+.tnou:
+    ; lower segment
+    mov esi, [tri_v1]
+    mov edi, [tri_v2]
+    mov eax, [esi+4]
+    cmp eax, [edi+4]
+    jge .tnext
+    mov ebx, edge_12
+    EDGE_SETUP
+    mov eax, [tri_v1]
+    mov eax, [eax+4]
+    add eax, 32767
+    sar eax, 16
+    mov [seg_ys], eax
+    mov eax, [tri_v2]
+    mov eax, [eax+4]
+    add eax, 32767
+    sar eax, 16
+    mov [seg_ye], eax
+    mov dword [seg_e1], edge_12
+    mov dword [seg_e2], edge_02
+    SCAN_SEG
+.tnext:
+    inc dword [fb_c]
+    jmp .tri
+.done:
+    popad
+    ret
+
+; ---------------- render all live mobs (into half-res scene buffer) ----------------
+render_mobs:
+    pushad
+    mov byte [rt_pass], 0
+    mov eax, [player_x]
+    mov [r_eye_x], eax
+    mov eax, [player_y]
+    add eax, 0x19EB8
+    mov [r_eye_y], eax
+    mov eax, [player_z]
+    mov [r_eye_z], eax
+    mov dword [rm_i], 0
+.mob_loop:
+    mov eax, [rm_i]
+    cmp eax, MOB_N
+    jge .done
+    imul eax, eax, MOB_STRIDE
+    add eax, mobs
+    mov [rm_mob], eax
+    cmp dword [eax + MOB_STATE], 0
+    je .next_mob
+    ; far cull: > 60 blocks on any axis from the eye
+    mov ecx, [eax + MOB_MX]
+    sub ecx, [r_eye_x]
+    sar ecx, 16
+    iabs ecx
+    cmp ecx, 60
+    jg .next_mob
+    mov ecx, [eax + MOB_MZ]
+    sub ecx, [r_eye_z]
+    sar ecx, 16
+    iabs ecx
+    cmp ecx, 60
+    jg .next_mob
+    mov ecx, [eax + MOB_MY]
+    sub ecx, [r_eye_y]
+    sar ecx, 16
+    iabs ecx
+    cmp ecx, 60
+    jg .next_mob
+    mov edx, [eax + MOB_TYPE]
+    mov ecx, [mob_box_tab + edx*4]
+    mov [rm_bp], ecx
+    mov ecx, [ecx]
+    mov [rm_bn], ecx
+    add dword [rm_bp], 4
+.box_loop:
+    cmp dword [rm_bn], 0
+    jle .next_mob
+    mov esi, [rm_bp]
+    mov eax, [rm_mob]
+    mov ebx, [eax + MOB_MX]
+    mov ecx, [esi+0]
+    add ecx, ebx
+    mov [rm_x0], ecx
+    mov ecx, [esi+12]
+    add ecx, ebx
+    mov [rm_x1], ecx
+    mov ebx, [eax + MOB_MY]
+    mov ecx, [esi+4]
+    add ecx, ebx
+    mov [rm_y0], ecx
+    mov ecx, [esi+16]
+    add ecx, ebx
+    mov [rm_y1], ecx
+    mov ebx, [eax + MOB_MZ]
+    mov ecx, [esi+8]
+    add ecx, ebx
+    mov [rm_z0], ecx
+    mov ecx, [esi+20]
+    add ecx, ebx
+    mov [rm_z1], ecx
+    mov ecx, [esi+24]
+    mov ecx, [mob_col_tab + ecx*4]
+    mov [rm_col], ecx
+    mov dword [rm_dir], 0
+.dir_loop:
+    ; axis-aligned face backface cull against eye
+    mov eax, [rm_dir]
+    cmp eax, DIR_PX
+    jne .v1
+    mov ecx, [rm_x1]
+    cmp ecx, [r_eye_x]
+    jge .next_dir
+    jmp .vis_ok
+.v1:
+    cmp eax, DIR_NX
+    jne .v2
+    mov ecx, [rm_x0]
+    cmp ecx, [r_eye_x]
+    jle .next_dir
+    jmp .vis_ok
+.v2:
+    cmp eax, DIR_PY
+    jne .v3
+    mov ecx, [rm_y1]
+    cmp ecx, [r_eye_y]
+    jge .next_dir
+    jmp .vis_ok
+.v3:
+    cmp eax, DIR_NY
+    jne .v4
+    mov ecx, [rm_y0]
+    cmp ecx, [r_eye_y]
+    jle .next_dir
+    jmp .vis_ok
+.v4:
+    cmp eax, DIR_PZ
+    jne .v5
+    mov ecx, [rm_z1]
+    cmp ecx, [r_eye_z]
+    jge .next_dir
+    jmp .vis_ok
+.v5:
+    mov ecx, [rm_z0]
+    cmp ecx, [r_eye_z]
+    jle .next_dir
+.vis_ok:
+    ; transform 4 corners to camera space
+    mov dword [rm_c], 0
+.corner:
+    mov eax, [rm_c]
+    mov ecx, [rm_dir]
+    shl ecx, 2
+    add ecx, eax
+    shl ecx, 3
+    add ecx, corner_tab
+    movzx edx, byte [ecx+0]
+    test edx, edx
+    jz .cx0
+    mov edx, [rm_x1]
+    jmp .cxs
+.cx0:
+    mov edx, [rm_x0]
+.cxs:
+    sub edx, [r_eye_x]
+    mov [fb_v], edx
+    movzx edx, byte [ecx+1]
+    test edx, edx
+    jz .cy0
+    mov edx, [rm_y1]
+    jmp .cys
+.cy0:
+    mov edx, [rm_y0]
+.cys:
+    sub edx, [r_eye_y]
+    mov [fb_v+4], edx
+    movzx edx, byte [ecx+2]
+    test edx, edx
+    jz .cz0
+    mov edx, [rm_z1]
+    jmp .czs
+.cz0:
+    mov edx, [rm_z0]
+.czs:
+    sub edx, [r_eye_z]
+    mov [fb_v+8], edx
+    mov eax, [rm_c]
+    imul eax, eax, NV_SIZE
+    add eax, clip_in
+    mov [fb_cdst], eax
+    mov esi, cam_R
+    mov edi, fb_v
+    DOT3
+    mov edi, [fb_cdst]
+    mov [edi], eax
+    mov esi, cam_U
+    mov edi, fb_v
+    DOT3
+    mov edi, [fb_cdst]
+    mov [edi+4], eax
+    mov esi, cam_F
+    mov edi, fb_v
+    DOT3
+    mov edi, [fb_cdst]
+    mov [edi+8], eax
+    mov dword [edi+12], 0
+    mov dword [edi+16], 0
+    inc dword [rm_c]
+    cmp dword [rm_c], 4
+    jl .corner
+    ; min/max camera depth of the 4 corners
+    mov eax, [clip_in+8]
+    mov ebx, eax
+    mov ecx, [clip_in+28]
+    cmp ecx, eax
+    jle .z1
+    mov eax, ecx
+.z1:
+    cmp ebx, ecx
+    jle .z2
+    mov ebx, ecx
+.z2:
+    mov ecx, [clip_in+48]
+    cmp ecx, eax
+    jle .z3
+    mov eax, ecx
+.z3:
+    cmp ebx, ecx
+    jle .z4
+    mov ebx, ecx
+.z4:
+    mov ecx, [clip_in+68]
+    cmp ecx, eax
+    jle .z5
+    mov eax, ecx
+.z5:
+    cmp ebx, ecx
+    jle .z6
+    mov ebx, ecx
+.z6:
+    cmp eax, NEAR_Z
+    jl .next_dir                   ; all corners behind near plane
+    cmp ebx, FOG_FULL_Z
+    jge .next_dir                  ; fully faded into fog
+    ; near clip
+    cmp ebx, NEAR_Z
+    jl .do_clip
+    mov dword [clip_n], 4
+    mov dword [clip_src], clip_in
+    jmp .clipped
+.do_clip:
+    CLIP_POLY
+    cmp dword [clip_n], 3
+    jl .next_dir
+    mov dword [clip_src], clip_buf
+.clipped:
+    ; face depth = average camera z of clipped verts
+    xor ebx, ebx
+    xor ecx, ecx
+    mov esi, [clip_src]
+.zsum:
+    mov eax, [esi + 8]
+    add ebx, eax
+    add esi, NV_SIZE
+    inc ecx
+    cmp ecx, [clip_n]
+    jl .zsum
+    mov eax, ebx
+    cdq
+    idiv dword [clip_n]
+    mov [rm_fz], eax
+    ; per-face color -> single texel LUT
+    mov eax, [rm_col]
+    mov ebx, [rm_dir]
+    mov ecx, [rm_fz]
+    mov edx, [rm_mob]
+    mov edx, [edx + MOB_HURT]
+    call mob_face_color
+    mov dword [rt_tex], mob_face_col
+    call raster_clip_buf
+.next_dir:
+    inc dword [rm_dir]
+    cmp dword [rm_dir], 6
+    jl .dir_loop
+    add dword [rm_bp], MOB_BOX_SIZE
+    dec dword [rm_bn]
+    jmp .box_loop
+.next_mob:
+    inc dword [rm_i]
+    jmp .mob_loop
+.done:
+    popad
+    ret
