@@ -7,16 +7,34 @@ SCREEN_W    equ 1024
 SCREEN_H    equ 768
 HALF_W      equ SCREEN_W / 2
 HALF_H      equ SCREEN_H / 2
-FOCAL       equ 732 * 65536          ; focal length in 16.16 pixels (~70 deg HFOV)
+FOCAL       equ 512 * 65536          ; focal length in 16.16 pixels (90 deg HFOV)
 FB_PAGE_BYTES equ SCREEN_W * SCREEN_H * 4   ; one full 32bpp frame = 3 MB
 FB_PAGES    equ 3                           ; triple buffer in VRAM (9 MB of 16 MB)
 
+; ---- 3D render buffer (half resolution, upscaled 2x into the display page; HUD is full-res) ----
+RENDER_W    equ 512
+RENDER_H    equ 384
+RENDER_HALF_W equ RENDER_W / 2       ; 256
+RENDER_HALF_H equ RENDER_H / 2       ; 192
+RENDER_FOCAL equ 256 * 65536         ; 16.16 pixels: 90 deg HFOV (same as 512 px focal at 1024 wide)
+
 ; ---- world ----
-WORLD_X     equ 64
+WORLD_X     equ 128
 WORLD_Y     equ 48
-WORLD_Z     equ 64
+WORLD_Z     equ 128
+WORLD_XS    equ 7                     ; log2(WORLD_X)
 WORLD_SIZE  equ WORLD_X * WORLD_Y * WORLD_Z
 SEA_Y       equ 19                    ; highest water block y (surface at y=20.0)
+FOG_FULL_Y  equ 56                    ; camera-space depth (blocks) where fog is 100%
+
+; ---- face chunks (faces stored chunk-contiguous for frustum culling) ----
+CHUNK_X     equ 8
+CHUNK_Y     equ 16
+CHUNK_Z     equ 8
+NCX         equ WORLD_X / CHUNK_X
+NCY         equ WORLD_Y / CHUNK_Y
+NCZ         equ WORLD_Z / CHUNK_Z
+NCHUNKS     equ NCX * NCY * NCZ
 
 ; ---- blocks ----
 BLK_AIR     equ 0
@@ -78,7 +96,7 @@ F_Z         equ 2
 F_BLK       equ 3
 F_DIR       equ 4
 F_TILE      equ 5
-MAX_FACES   equ 32768
+MAX_FACES   equ 131072
 
 ; ---- face directions ----
 DIR_PX  equ 0

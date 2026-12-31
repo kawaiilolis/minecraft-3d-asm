@@ -2,7 +2,7 @@
 ;  MINECRAFT 3D - PURE x86 NASM ASSEMBLY EDITION
 ;  Flat 32-bit kernel loaded at 0x10000 by boot.asm (protected mode)
 ;
-;  Features: procedural 64x64x48 voxel world, textured software
+;  Features: procedural 128x128x48 voxel world, textured software
 ;  rasterizer at 1024x768x32, z-buffer, fog, sky, sun, water,
 ;  walk/sprint/jump/swim/fly, block break/place, hotbar HUD, menu.
 ; =====================================================================
@@ -35,6 +35,15 @@ _start:
     mov ss, ax
     mov esp, 0x8000
 
+    ; enable SSE2 for the 2x upscaler: CR0.EM=0, CR0.MP=1, CR4.OSFXSR|OSXMMEXCPT
+    mov eax, cr0
+    and eax, ~(1 << 2)
+    or eax, (1 << 1)
+    mov cr0, eax
+    mov eax, cr4
+    or eax, (1 << 9) | (1 << 10)
+    mov cr4, eax
+
     mov esi, msg_boot
     call debug_print
 
@@ -48,10 +57,10 @@ _start:
 
     call gen_sin_tab
     call build_base_pal
-    mov eax, COL_FOG_DAY
-    call build_fog_pal
     call build_sky_grad
     call build_atlas
+    mov eax, COL_FOG_DAY
+    call build_fog_pal
     mov esi, msg_tex
     call debug_print
 
@@ -378,6 +387,7 @@ tp_rng:         resd 1
 tp_tile:        resd 1
 base_pal:       resd 256
 fog_pal:        resd 6*8*256
+lut_pal:        resd 6*8*16*256          ; 48 pal rows x 16 tiles x 256 texel colors (768 KB)
 tex_atlas:      resb 65536
 sky_grad:       resd SCREEN_H
 
@@ -415,11 +425,28 @@ sp_z:           resd 1
 sp_z0:          resd 1
 sp_z1:          resd 1
 sp_x:           resd 1
+sp_x0:          resd 1
+sp_x1:          resd 1
 sp_tx:          resd 1
 sp_dx:          resd 1
 sp_dz:          resd 1
 sp_colx:        resd 1
 sp_colz:        resd 1
+gw_cz:          resd 1
+gw_cx:          resd 1
+gw_cyc:         resd 1
+gw_ci:          resd 1
+gw_zb:          resd 1
+gw_xb:          resd 1
+gw_yb:          resd 1
+gw_zc:          resd 1
+gw_xc:          resd 1
+alignb 16
+chunk_start:    resd NCHUNKS
+chunk_cnt:      resd NCHUNKS
+chunk_wx:       resd NCHUNKS
+chunk_wy:       resd NCHUNKS
+chunk_wz:       resd NCHUNKS
 alignb 16
 world:          resb WORLD_SIZE
 alignb 16
@@ -508,13 +535,15 @@ pl_tz:          resd 1
 rt_pass:        resd 1
 rt_pal:         resd 1
 rt_tex:         resd 1
-rt_paloff:      resd 1
+rt_lfb_save:    resd 1
 edge_tmp:       resd 4
 
 r_eye_x:        resd 1
 r_eye_y:        resd 1
 r_eye_z:        resd 1
 r_i:            resd 1
+r_end:          resd 1
+r_ci:           resd 1
 r_count:        resd 1
 fb_faceptr:     resd 1
 fb_dir:         resd 1
@@ -568,6 +597,7 @@ rv:             resd 1
 sx0:            resd 1
 sx1:            resd 1
 dxc:            resd 1
+tri_slopes:     resd 1
 s_iz:           resd 1
 s_u:            resd 1
 s_v:            resd 1
@@ -583,60 +613,8 @@ sun_cy:         resd 1
 sun_row:        resd 1
 sun_col:        resd 1
 sun_tr:         resd 1
-pf_faces:       resd 1
-pf_tris:        resd 1
-pf_spans:       resd 1
-pf_px:          resd 1
-pf_pxpass:      resd 1
-pf1_faces:      resd 1
-pf1_tris:       resd 1
-pf1_spans:      resd 1
-pf1_px:         resd 1
-pf1_pxpass:     resd 1
 tsc100:         resd 2
 tsc200:         resd 2
-ts0:            resd 1
-ts1:            resd 1
-ts2:            resd 1
-ts3:            resd 1
-ts4:            resd 1
-ts5:            resd 1
-tm_clear:       resd 1
-tm_sun:         resd 1
-tm_pass0:       resd 1
-tm_pass1:       resd 1
-tm_hud:         resd 1
-ts_a:           resd 1
-ts_b:           resd 1
-tm_face:        resd 1
-tm_rast:        resd 1
-tm0_face:       resd 1
-tm0_rast:       resd 1
-bench1:         resd 1
-bench2:         resd 1
-pf_rows:        resd 1
-pf0_rows:       resd 1
-bench3:         resd 1
-bench7:         resd 1
-bench8:         resd 1
-bench9:         resd 1
-bench10:        resd 1
-bench11:        resd 1
-bench12:        resd 1
-tm_pix:         resd 1
-tm0_pix:        resd 1
-tm_row:         resd 1
-tm_adv:         resd 1
-tm0_row:        resd 1
-tm0_adv:        resd 1
-tm_face2:       resd 1
-tm_edge:        resd 1
-ts_r0:          resd 1
-ts_r1:          resd 1
-ts_c:           resd 1
-bench4:         resd 1
-bench5:         resd 2
-sink:           resd 1
 water_off_u:    resd 1
 water_off_v:    resd 1
 
@@ -667,11 +645,43 @@ hb_i:           resd 1
 hb_x:           resd 1
 mn_i:           resd 1
 
+; ---- held block viewmodel (parallelogram textured fill) ----
+hp_ox:          resd 1
+hp_oy:          resd 1
+hp_ax:          resd 1
+hp_ay:          resd 1
+hp_bx:          resd 1
+hp_by:          resd 1
+hp_tex:         resd 1
+hp_pal:         resd 1
+hp_cux:         resd 1
+hp_cuy:         resd 1
+hp_cvx:         resd 1
+hp_cvy:         resd 1
+hp_cvu:         resd 1
+hp_ymin:        resd 1
+hp_ymax:        resd 1
+hp_y:           resd 1
+hp_xmin:        resd 1
+hp_xmax:        resd 1
+hp_i:           resd 1
+hp_x0:          resd 1
+hp_x1:          resd 1
+hp_u:           resd 1
+hp_v:           resd 1
+hp_n:           resd 1
+hp_pts:         resd 8
+hp_blk:         resd 1
+
 ; ---- game vars ----
 last_ticks:     resd 1
 fps:            resd 1
 frame_cnt:      resd 1
 fps_mark:       resd 1
+tri_v0:         resd 1
+tri_v1:         resd 1
+tri_v2:         resd 1
+clip_src:       resd 1
 frame_dt:       resd 1
 state:          resd 1
 menu_sel:       resd 1
@@ -681,4 +691,6 @@ ph_cnt:         resd 1
 
 ; ---- big buffers ----
 alignb 16
-zbuf:           resd SCREEN_W * SCREEN_H
+zbuf:           resd RENDER_W * RENDER_H
+alignb 16
+fb_half:        resd RENDER_W * RENDER_H  ; 3D scene buffer (upscaled 2x to the display page)

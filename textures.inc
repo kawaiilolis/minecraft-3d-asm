@@ -145,6 +145,20 @@ build_fog_pal:
     inc ecx
     cmp ecx, 256
     jl .idx
+    ; ---- expand this palette row into the render LUT: 16 tiles x 256 texels ----
+    mov edx, ebx
+    shl edx, 3
+    add edx, ebp
+    shl edx, 14
+    add edx, lut_pal
+    xor eax, eax
+.lut_i:
+    movzx ecx, byte [tex_atlas + eax]
+    mov ecx, [edi + ecx*4]
+    mov [edx + eax*4], ecx
+    inc eax
+    cmp eax, 16 * 256
+    jl .lut_i
     inc ebp
     cmp ebp, 8
     jl .lvl
@@ -163,7 +177,7 @@ build_sky_grad:
 .row:
     mov eax, ebx
     imul eax, 65536
-    mov ecx, 440
+    mov ecx, 220
     xor edx, edx
     div ecx
     cmp eax, 65536
@@ -210,7 +224,7 @@ build_sky_grad:
     mov eax, [sg_out]
     mov [sky_grad + ebx*4], eax
     inc ebx
-    cmp ebx, SCREEN_H
+    cmp ebx, RENDER_H
     jl .row
     popad
     ret

@@ -35,8 +35,10 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 
 ## Tính năng
 
-- Thế giới voxel 64×64×48: núi, đồi, đồng cỏ, biển (nước trong một phần), bãi cát, rừng cây, quặng (gold/diamond), bedrock.
-- 27.000+ mặt khối được tô bằng phần mềm: z-buffer, cắt mặt sau (backface + lateral cull), fog palette theo khoảng cách, trời gradient, mặt trời, pass nước trong suốt.
+- Thế giới voxel **128×128×48** (786.432 khối): núi, đồi, đồng cỏ, nhiều hồ/biển (nước trong một phần), bãi cát, rừng cây, quặng (gold/diamond), bedrock.
+- ~92.000 mặt khối được tô bằng phần mềm: z-buffer, cắt mặt sau (backface + lateral cull), fog palette theo khoảng cách, trời gradient, mặt trời, pass nước trong suốt.
+- FOV 90° ngang (`FOCAL = 512*65536` full-res / `RENDER_FOCAL = 256*65536` half-res), cảm giác rộng hơn bản 64×64.
+- Ngắm khối đang cầm ở góc dưới-phải (viewmodel 3 mặt: trái/phải/trên) vẽ bằng texture + palette LUT y như khối trong thế giới, đổi theo hotbar.
 - 16 loại texture 16×16 sinh thủ tục bằng LCG + hàm pattern riêng cho từng vật liệu.
 - Vật lý: trọng lực, nhảy (cao ~1.75 block), va chạm AABB, chạy nhanh, bay, bơi/lặn dưới nước (fog + màu nước đổi khi mắt dưới mặt nước), trồi lên bờ 1 block từ dưới nước.
 - Đập/đặt khối bằng raycast DDA (tầm với 6 khối), wireframe khối đang nhắm, hotbar 9 ô, HUD (FPS, tọa độ, số mặt, tên khối, mode WALK/FLY/SWIM).
@@ -44,7 +46,10 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 - Triple buffering 3 trang 3MB (9MB/16MB VRAM): VBE virtual height = 2304, `Y_OFFSET` = 0/768/1536; luôn vẽ vào trang kế tiếp trang đang hiển thị, flip sau khi vẽ xong → không nháy hình, không xé hình kể cả khi khung hình rất nhẹ (ngoài rìa map).
 - Giới hạn ~33 fps (tối thiểu 3 tick PIT = 30 ms mỗi khung) để đồng bộ nhịp quét màn hình, giảm CPU.
 - Font 8×16 bitmap sạch, 95 glyph ASCII 32..126; menu chỉ vẽ lại khi lựa chọn đổi, `keys_press` được xóa khi mở/thoát menu.
-- Hiệu năng ~15–34 fps trên QEMU TCG (1024×768, phần lớn thời gian ở pass raster; giới hạn 33 fps).
+- **Render nửa độ phân giải**: scene 3D vẽ vào `fb_half` 512×384 (z-buffer 512×384), sau đó phóng 2× lên trang hiển thị 1024×768 bằng SSE2 (`punpckldq`/`punpckhdq`); HUD, hotbar, crosshair, menu và khối cầm tay vẫn vẽ full-res.
+- **Tăng tốc raster**: bảng tra màu `lut_pal` (768 KB: 48 hàng palette × 16 tile × 256 texel) để inner loop chỉ còn 1 lệnh `mov eax,[ebp+eax*4]`; edge setup dùng 1 phép chia nghịch đảo + 4 imul/shrd; fast path bỏ clip khi cả 4 đỉnh đã ở trước near plane; fan tam giác dùng con trỏ đỉnh, rasterizer inline trong vòng lặp mặt (không call/pushad).
+- **Chunk culling**: mặt khối lưu theo 768 chunk 8×16×8 (`NCX=16, NCY=3, NCZ=16`), render duyệt từng chunk và loại cả chunk ngoài tầm nhìn/phía sau camera.
+- Hiệu năng trên QEMU TCG (1024×768): spawn ~33 fps (chạm trần 33 fps; trước tối ưu ~6–8 fps), nhìn xuống/nhìn trời ~34 fps.
 
 ## Cấu trúc source
 
@@ -56,11 +61,11 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 | `data.inc` | dữ liệu tĩnh: bảng góc mặt khối, chuỗi text, màu vật liệu |
 | `hw.inc` | VBE mode, IDT/PIC/PIT 100Hz, bàn phím + chuột PS/2, qemu_exit |
 | `gfx.inc` | clear framebuffer, vẽ hình chữ nhật, font, text, sin/cos |
-| `textures.inc` | palette, fog palette, sky gradient, sinh texture atlas |
-| `world.inc` | get/set block, noise, sinh địa hình + cây, build_faces, find_spawn |
-| `render.inc` | camera basis, project, clip, rasterize tam giác (macro), pass khối, nước, mặt trời |
+| `textures.inc` | palette, fog palette + render LUT (`lut_pal`), sky gradient, sinh texture atlas |
+| `world.inc` | get/set block, noise, sinh địa hình + cây, build_faces theo chunk, find_spawn |
+| `render.inc` | camera basis, project, clip, edge setup + rasterize tam giác (macro), chunk culling, pass khối/nước, mặt trời |
 | `player.inc` | input, update_camera, vật lý, va chạm, DDA pick, đặt khối |
-| `hud.inc` | HUD, hotbar, crosshair, wireframe khối nhắm, vẽ menu |
+| `hud.inc` | HUD, hotbar, crosshair, wireframe khối nhắm, viewmodel khối cầm tay, vẽ menu |
 | `font8x16.inc` | dữ liệu font 8×16 (ASCII 32..126, bit 7 = pixel trái) |
 | `build.ps1`, `build.bat` | assemble kernel + boot, đóng gói `game.img` |
 | `run.bat`, `run_debug.bat` | chạy QEMU với cửa sổ SDL (chuột khóa khi click) |
@@ -69,7 +74,10 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 
 - Ảnh phẳng: code + `data.inc` + `font8x16.inc` nằm trong `kernel.bin` (`.text`); BSS ở `absolute 0x100000` (không nằm trong file).
 - Địa chỉ trong `kernel.lst`: nhãn trong `.text` là offset file (địa chỉ runtime = offset + `0x10000`), nhãn BSS là địa chỉ tuyệt đối.
-- Không có bộ nhớ động: mọi buffer (world, face_buf, zbuf, tex_atlas, fog_pal…) là BSS tĩnh.
+- Không có bộ nhớ động: mọi buffer (world, face_buf, zbuf, fb_half, tex_atlas, lut_pal…) là BSS tĩnh.
+- `_start` bật SSE2 (`CR0.EM=0`, `CR0.MP=1`, `CR4.OSFXSR|OSXMMEXCPT`) trước khi dùng `upscale_half`; upscale cần `fb_half` và trang framebuffer 16-byte aligned.
+- Render frame: lưu `lfb_base` (trang hiển thị kế tiếp) vào `rt_lfb_save`, trỏ `lfb_base` sang `fb_half`, chạy clear/zbuf/sun/2 pass/highlight, khôi phục `lfb_base`, gọi `upscale_half`, rồi vẽ held block + HUD full-res.
+- Toàn bộ scene/UI là tiếng Anh ASCII 32..126 (font 8×16 trong `font8x16.inc`).
 - Triple buffer: VBE virtual height = 2304 (3 trang 768 dòng); `fb_page` = trang đang hiển thị, `lfb_base` luôn trỏ vào trang tiếp theo (không bao giờ là trang đang hiển thị hay trang vừa bị thay); `fb_flip()` ghi `VBE_DISPI_INDEX_Y_OFFSET` = `fb_page*768`, đổi `lfb_base` sang trang kế tiếp và chạm 1 pixel trang đang hiển thị để QEMU vẽ lại; menu chỉ vẽ lại khi lựa chọn đổi.
 - Vòng lặp chính: chỉ render khi `ticks - last_ticks >= 3` (PIT 100Hz → tối đa ~33 fps); lúc nhàn (`main_idle`) dùng HLT cho CPU nghỉ.
 - Chuột PS/2: đọc đủ delta 9-bit có dấu (byte 1/2 + bit dấu `0x10`/`0x20` trong byte 0), không bỏ packet overflow; độ nhạy 40 đơn vị/góc.

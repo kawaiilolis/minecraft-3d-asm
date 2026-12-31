@@ -76,12 +76,15 @@ E_SIZE      equ 40
 
 ; ---------------- edge setup macro ----------------
 ; ESI = top vertex, EDI = bottom vertex, EBX = edge struct
-; Clobbers eax, ecx, edx, esi, edi; preserves ebp. Requires ecx saved inside.
+; Fast path: one reciprocal div (R46 = floor(2^46/dy)) + 4 imul/shrd.
+; Clobbers eax, ecx, edx, esi, edi, ebp (ebp = reciprocal).
 %macro EDGE_SETUP 0
+    ; dy = bottom.y - top.y (always > 0)
+    mov ecx, [edi+4]
+    sub ecx, [esi+4]
+    ; store top endpoint fields used by EDGE_INIT_ROW
     mov eax, [esi+4]
     mov [ebx+E_YTOP], eax
-    mov eax, [edi+4]
-    mov [ebx+E_YBOT], eax
     mov eax, [esi+0]
     mov [ebx+E_X], eax
     mov eax, [esi+8]
@@ -90,37 +93,76 @@ E_SIZE      equ 40
     mov [ebx+E_U], eax
     mov eax, [esi+16]
     mov [ebx+E_V], eax
-    ; copy bottom vertex fields
+    cmp ecx, 32768
+    jle %%slow
+    ; reciprocal R = floor(2^46/dy), fits signed positive for dy >= 32769
+    mov edx, 16384
+    xor eax, eax
+    div ecx
+    mov ebp, eax
+    ; dx = (dx_raw * R) >> 30 with saturation to +-0x7FFFFFFF
     mov eax, [edi+0]
-    mov [edge_tmp+0], eax
-    mov eax, [edi+8]
-    mov [edge_tmp+4], eax
-    mov eax, [edi+12]
-    mov [edge_tmp+8], eax
-    mov eax, [edi+16]
-    mov [edge_tmp+12], eax
-    mov ecx, [edi+4]
-    sub ecx, [esi+4]                ; dy > 0
-    ; dx
-    mov eax, [edge_tmp+0]
-    sub eax, [ebx+E_X]
-    DIVSL
+    sub eax, [esi+0]
+    imul ebp
+    mov ecx, edx
+    sar ecx, 30
+    shrd eax, edx, 30
+    mov edx, eax
+    sar edx, 31
+    cmp edx, ecx
+    je %%dx_ok
+    mov eax, 0x7FFFFFFF
+    test ecx, ecx
+    jns %%dx_ok
+    neg eax
+%%dx_ok:
     mov [ebx+E_DX], eax
     ; diz
-    mov eax, [edge_tmp+4]
-    sub eax, [ebx+E_IZ]
-    DIVSL
+    mov eax, [edi+8]
+    sub eax, [esi+8]
+    imul ebp
+    shrd eax, edx, 30
     mov [ebx+E_DIZ], eax
     ; du
-    mov eax, [edge_tmp+8]
-    sub eax, [ebx+E_U]
-    DIVSL
+    mov eax, [edi+12]
+    sub eax, [esi+12]
+    imul ebp
+    shrd eax, edx, 30
     mov [ebx+E_DU], eax
     ; dv
-    mov eax, [edge_tmp+12]
-    sub eax, [ebx+E_V]
+    mov eax, [edi+16]
+    sub eax, [esi+16]
+    imul ebp
+    shrd eax, edx, 30
+    mov [ebx+E_DV], eax
+    jmp %%done
+%%slow:
+    ; sub-pixel height: raw diffs stored first (DIVSL clobbers esi/edi)
+    mov eax, [edi+0]
+    sub eax, [esi+0]
+    mov [ebx+E_DX], eax
+    mov eax, [edi+8]
+    sub eax, [esi+8]
+    mov [ebx+E_DIZ], eax
+    mov eax, [edi+12]
+    sub eax, [esi+12]
+    mov [ebx+E_DU], eax
+    mov eax, [edi+16]
+    sub eax, [esi+16]
+    mov [ebx+E_DV], eax
+    mov eax, [ebx+E_DX]
+    DIVSL
+    mov [ebx+E_DX], eax
+    mov eax, [ebx+E_DIZ]
+    DIVSL
+    mov [ebx+E_DIZ], eax
+    mov eax, [ebx+E_DU]
+    DIVSL
+    mov [ebx+E_DU], eax
+    mov eax, [ebx+E_DV]
     DIVSL
     mov [ebx+E_DV], eax
+%%done:
 %endmacro
 
 ; ---------------- edge value at scanline Yc ----------------
@@ -159,10 +201,10 @@ E_SIZE      equ 40
     shld edx, eax, 16
     shl eax, 16
     idiv dword [esi+8]
-    mov ebx, FOCAL
+    mov ebx, RENDER_FOCAL
     imul ebx
     shrd eax, edx, 16
-    add eax, HALF_W * 65536
+    add eax, RENDER_HALF_W * 65536
     cmp eax, CLAMP_SX
     jle %%xlo
     mov eax, CLAMP_SX
@@ -178,10 +220,10 @@ E_SIZE      equ 40
     shld edx, eax, 16
     shl eax, 16
     idiv dword [esi+8]
-    mov ebx, FOCAL
+    mov ebx, RENDER_FOCAL
     imul ebx
     shrd eax, edx, 16
-    mov ebx, HALF_H * 65536
+    mov ebx, RENDER_HALF_H * 65536
     sub ebx, eax
     mov eax, ebx
     cmp eax, CLAMP_SX
@@ -251,8 +293,16 @@ E_SIZE      equ 40
     imul edi, eax, NV_SIZE
     add edi, clip_buf
     mov esi, clip_tmp
-    mov ecx, 5
-    rep movsd
+    mov eax, [esi]
+    mov [edi], eax
+    mov eax, [esi+4]
+    mov [edi+4], eax
+    mov eax, [esi+8]
+    mov [edi+8], eax
+    mov eax, [esi+12]
+    mov [edi+12], eax
+    mov eax, [esi+16]
+    mov [edi+16], eax
     inc dword [clip_n]
 %%no_cross:
     mov al, [ci_cur]
@@ -263,8 +313,16 @@ E_SIZE      equ 40
     add edi, clip_buf
     imul esi, ebp, NV_SIZE
     add esi, clip_in
-    mov ecx, 5
-    rep movsd
+    mov eax, [esi]
+    mov [edi], eax
+    mov eax, [esi+4]
+    mov [edi+4], eax
+    mov eax, [esi+8]
+    mov [edi+8], eax
+    mov eax, [esi+12]
+    mov [edi+12], eax
+    mov eax, [esi+16]
+    mov [edi+16], eax
     inc dword [clip_n]
 %%no_emit:
     mov ecx, ebp
@@ -275,10 +333,9 @@ E_SIZE      equ 40
 %endmacro
 
 ; ---------------- scan a triangle segment (macro) ----------------
-; seg_e1, seg_e2, [seg_ys, seg_ye). Uses rt_tex (tile base tex ptr),
-; rt_paloff (palette index offset), rt_pass.
+; seg_e1, seg_e2, [seg_ys, seg_ye). Uses rt_tex (palette LUT row + tile ptr),
+; rt_pass. Clobbers all GPRs (called only from raster_tri, which has pushad).
 %macro SCAN_SEG 0
-    pushad
     mov eax, [seg_ys]
     cmp eax, [seg_ye]
     jge %%ret
@@ -288,9 +345,9 @@ E_SIZE      equ 40
 %%ys_ok:
     mov [seg_ys], eax
     mov ebx, [seg_ye]
-    cmp ebx, SCREEN_H
+    cmp ebx, RENDER_H
     jle %%ye_ok
-    mov ebx, SCREEN_H
+    mov ebx, RENDER_H
     mov [seg_ye], ebx
 %%ye_ok:
     cmp eax, ebx
@@ -322,50 +379,39 @@ E_SIZE      equ 40
     mov eax, [ei_v]
     mov [e2v], eax
 
+    ; edges of a triangle never cross inside a segment: order once (e1 = left)
+    mov eax, [e1x]
+    cmp eax, [e2x]
+    jle %%ordered
+    mov eax, [seg_e1]
+    mov ebx, [seg_e2]
+    mov [seg_e1], ebx
+    mov [seg_e2], eax
+    mov eax, [e1x]
+    mov ebx, [e2x]
+    mov [e1x], ebx
+    mov [e2x], eax
+    mov eax, [e1iz]
+    mov ebx, [e2iz]
+    mov [e1iz], ebx
+    mov [e2iz], eax
+    mov eax, [e1u]
+    mov ebx, [e2u]
+    mov [e1u], ebx
+    mov [e2u], eax
+    mov eax, [e1v]
+    mov ebx, [e2v]
+    mov [e1v], ebx
+    mov [e2v], eax
+%%ordered:
     mov eax, [seg_ys]
     mov [seg_y], eax
 %%row:
     mov eax, [seg_y]
     cmp eax, [seg_ye]
     jge %%ret
-    ; left = e1, right = e2, swap if lx > rx
+    ; span x0..x1 (e1 left, e2 right)
     mov eax, [e1x]
-    mov [lx], eax
-    mov eax, [e1iz]
-    mov [liz], eax
-    mov eax, [e1u]
-    mov [lu], eax
-    mov eax, [e1v]
-    mov [lv], eax
-    mov eax, [e2x]
-    mov [rx], eax
-    mov eax, [e2iz]
-    mov [riz], eax
-    mov eax, [e2u]
-    mov [ru], eax
-    mov eax, [e2v]
-    mov [rv], eax
-    mov eax, [lx]
-    cmp eax, [rx]
-    jle %%no_swap
-    mov ebx, [rx]
-    mov [lx], ebx
-    mov [rx], eax
-    mov eax, [liz]
-    mov ebx, [riz]
-    mov [liz], ebx
-    mov [riz], eax
-    mov eax, [lu]
-    mov ebx, [ru]
-    mov [lu], ebx
-    mov [ru], eax
-    mov eax, [lv]
-    mov ebx, [rv]
-    mov [lv], ebx
-    mov [rv], eax
-%%no_swap:
-    ; span x0..x1
-    mov eax, [lx]
     add eax, 32767
     sar eax, 16
     test eax, eax
@@ -373,74 +419,95 @@ E_SIZE      equ 40
     xor eax, eax
 %%x0ok:
     mov [sx0], eax
-    cmp eax, SCREEN_W
+    cmp eax, RENDER_W
     jge %%advrow
-    mov ebx, [rx]
+    mov ebx, [e2x]
     add ebx, 32767
     sar ebx, 16
-    cmp ebx, SCREEN_W
+    cmp ebx, RENDER_W
     jle %%x1ok
-    mov ebx, SCREEN_W
+    mov ebx, RENDER_W
 %%x1ok:
     cmp ebx, eax
     jle %%advrow
     mov [sx1], ebx
 
-    ; denom in ecx
-    mov ecx, [rx]
-    sub ecx, [lx]
-    ; dxc = center(x0) - lx
+    ; denom in ecx, dxc = center(x0) - lx
+    mov ecx, [e2x]
+    sub ecx, [e1x]
     shl eax, 16
     add eax, 32768
-    sub eax, [lx]
+    sub eax, [e1x]
     mov [dxc], eax
 
-    ; iz slope and start
-    mov eax, [riz]
-    sub eax, [liz]
+    ; interpolation slopes are constant per triangle: compute on first span
+    cmp dword [tri_slopes], 0
+    jne %%slopes_ok
+    cmp ecx, 32768
+    jle %%slopes_slow
+    ; fast reciprocal: R46 = floor(2^46 / spanwidth)
+    mov edx, 16384
+    xor eax, eax
+    div ecx
+    mov esi, eax
+    mov eax, [e2iz]
+    sub eax, [e1iz]
+    imul esi
+    shrd eax, edx, 30
+    mov [s_iz], eax
+    mov eax, [e2u]
+    sub eax, [e1u]
+    imul esi
+    shrd eax, edx, 30
+    mov [s_u], eax
+    mov eax, [e2v]
+    sub eax, [e1v]
+    imul esi
+    shrd eax, edx, 30
+    add eax, 8
+    sar eax, 4
+    mov [s_v], eax
+    mov dword [tri_slopes], 1
+    jmp %%slopes_ok
+%%slopes_slow:
+    mov eax, [e2iz]
+    sub eax, [e1iz]
     DIVSL
     mov [s_iz], eax
+    mov eax, [e2u]
+    sub eax, [e1u]
+    DIVSL
+    mov [s_u], eax                  ; u kept in raw 16.16 units (texel in bits 12..15)
+    mov eax, [e2v]
+    sub eax, [e1v]
+    DIVSL
+    add eax, 8
+    sar eax, 4
+    mov [s_v], eax                  ; v scaled >>4 (texel in bits 8..11)
+    mov dword [tri_slopes], 1
+%%slopes_ok:
+    ; values at first pixel center of the span
+    mov eax, [s_iz]
     imul dword [dxc]
     shrd eax, edx, 16
-    add eax, [liz]
+    add eax, [e1iz]
     mov [c_iz], eax
-    ; u slope and start
-    mov eax, [ru]
-    sub eax, [lu]
-    DIVSL
-    mov [s_u], eax
-    imul dword [dxc]
-    shrd eax, edx, 16
-    add eax, [lu]
-    mov [c_u], eax
-    ; v slope and start
-    mov eax, [rv]
-    sub eax, [lv]
-    DIVSL
-    mov [s_v], eax
-    imul dword [dxc]
-    shrd eax, edx, 16
-    add eax, [lv]
-    mov [c_v], eax
-
-    ; pre-shift u/v to texel units (>>4 keeps 8 frac bits per texel)
-    mov ecx, [c_u]
-    sar ecx, 4
-    mov edx, [c_v]
-    sar edx, 4
     mov eax, [s_u]
-    add eax, 8
-    sar eax, 4
-    mov [s_u], eax
+    imul dword [dxc]
+    shrd eax, edx, 16
+    add eax, [e1u]
+    mov ecx, eax
     mov eax, [s_v]
-    add eax, 8
+    imul dword [dxc]
+    shrd eax, edx, 16
+    add eax, [e1v]
     sar eax, 4
-    mov [s_v], eax
+    mov edx, eax
 
     ; pixel pointers
     mov ebp, [rt_tex]
     mov eax, [seg_y]
-    imul eax, eax, SCREEN_W
+    imul eax, eax, RENDER_W
     add eax, [sx0]
     mov edi, eax
     shl edi, 2
@@ -451,67 +518,191 @@ E_SIZE      equ 40
     mov ebx, [sx1]
     sub ebx, [sx0]
     mov [pix_cnt], ebx
-    inc dword [pf_spans]
-    add [pf_px], ebx
 
-    cmp byte [rt_pass], 0
-    jne %%water_loop
-%%solid_loop:
+    ; texture index from u/v: ecx raw u (16.16), edx v>>4; index in low byte
+    ; solid faces have v in [0,1) so dh high nibble is 0 -> upper bits 0
     mov ebx, [c_iz]
+    cmp byte [rt_pass], 0
+    jne %%water_loop4
+%%solid_loop4:
+    cmp dword [pix_cnt], 4
+    jl %%solid_tail
+    ; pixel 0
     cmp ebx, [edi]
-    jle %%s_next
+    jle %%s0
     mov [edi], ebx
-    mov eax, ecx
-    shr eax, 8
-    and eax, 15
-    mov ebx, edx
-    shr ebx, 4
-    and ebx, 0xF0
-    add eax, ebx
-    movzx eax, byte [ebp + eax]
-    add eax, [rt_paloff]
-    mov eax, [fog_pal + eax*4]
+    movzx eax, ch
+    mov ah, dh
+    shr eax, 4
+    mov eax, [ebp + eax*4]
     mov [esi], eax
-%%s_next:
+%%s0:
+    add ecx, [s_u]
+    add edx, [s_v]
+    add ebx, [s_iz]
+    ; pixel 1
+    cmp ebx, [edi+4]
+    jle %%s1
+    mov [edi+4], ebx
+    movzx eax, ch
+    mov ah, dh
+    shr eax, 4
+    mov eax, [ebp + eax*4]
+    mov [esi+4], eax
+%%s1:
+    add ecx, [s_u]
+    add edx, [s_v]
+    add ebx, [s_iz]
+    ; pixel 2
+    cmp ebx, [edi+8]
+    jle %%s2
+    mov [edi+8], ebx
+    movzx eax, ch
+    mov ah, dh
+    shr eax, 4
+    mov eax, [ebp + eax*4]
+    mov [esi+8], eax
+%%s2:
+    add ecx, [s_u]
+    add edx, [s_v]
+    add ebx, [s_iz]
+    ; pixel 3
+    cmp ebx, [edi+12]
+    jle %%s3
+    mov [edi+12], ebx
+    movzx eax, ch
+    mov ah, dh
+    shr eax, 4
+    mov eax, [ebp + eax*4]
+    mov [esi+12], eax
+%%s3:
+    add ecx, [s_u]
+    add edx, [s_v]
+    add ebx, [s_iz]
+    add edi, 16
+    add esi, 16
+    sub dword [pix_cnt], 4
+    jmp %%solid_loop4
+%%solid_tail:
+    cmp dword [pix_cnt], 0
+    jle %%advrow
+%%solid_tail1:
+    cmp ebx, [edi]
+    jle %%st_next
+    mov [edi], ebx
+    movzx eax, ch
+    mov ah, dh
+    shr eax, 4
+    mov eax, [ebp + eax*4]
+    mov [esi], eax
+%%st_next:
     add edi, 4
     add esi, 4
     add ecx, [s_u]
     add edx, [s_v]
-    mov eax, [s_iz]
-    add [c_iz], eax
+    add ebx, [s_iz]
     dec dword [pix_cnt]
-    jnz %%solid_loop
+    jnz %%solid_tail1
     jmp %%advrow
-%%water_loop:
-    mov ebx, [c_iz]
+%%water_loop4:
+    cmp dword [pix_cnt], 4
+    jl %%water_tail
+    ; pixel 0
+    cmp ebx, [edi]
+    jle %%w0
+    movzx eax, ch
+    mov ah, dh
+    shr eax, 4
+    movzx eax, al
+    mov eax, [ebp + eax*4]
+    and eax, 0x00FEFEFE
+    shr eax, 1
+    and dword [esi], 0x00FEFEFE
+    shr dword [esi], 1
+    add [esi], eax
+%%w0:
+    add ecx, [s_u]
+    add edx, [s_v]
+    add ebx, [s_iz]
+    ; pixel 1
+    cmp ebx, [edi+4]
+    jle %%w1
+    movzx eax, ch
+    mov ah, dh
+    shr eax, 4
+    movzx eax, al
+    mov eax, [ebp + eax*4]
+    and eax, 0x00FEFEFE
+    shr eax, 1
+    and dword [esi+4], 0x00FEFEFE
+    shr dword [esi+4], 1
+    add [esi+4], eax
+%%w1:
+    add ecx, [s_u]
+    add edx, [s_v]
+    add ebx, [s_iz]
+    ; pixel 2
+    cmp ebx, [edi+8]
+    jle %%w2
+    movzx eax, ch
+    mov ah, dh
+    shr eax, 4
+    movzx eax, al
+    mov eax, [ebp + eax*4]
+    and eax, 0x00FEFEFE
+    shr eax, 1
+    and dword [esi+8], 0x00FEFEFE
+    shr dword [esi+8], 1
+    add [esi+8], eax
+%%w2:
+    add ecx, [s_u]
+    add edx, [s_v]
+    add ebx, [s_iz]
+    ; pixel 3
+    cmp ebx, [edi+12]
+    jle %%w3
+    movzx eax, ch
+    mov ah, dh
+    shr eax, 4
+    movzx eax, al
+    mov eax, [ebp + eax*4]
+    and eax, 0x00FEFEFE
+    shr eax, 1
+    and dword [esi+12], 0x00FEFEFE
+    shr dword [esi+12], 1
+    add [esi+12], eax
+%%w3:
+    add ecx, [s_u]
+    add edx, [s_v]
+    add ebx, [s_iz]
+    add edi, 16
+    add esi, 16
+    sub dword [pix_cnt], 4
+    jmp %%water_loop4
+%%water_tail:
+    cmp dword [pix_cnt], 0
+    jle %%advrow
+%%water_tail1:
     cmp ebx, [edi]
     jle %%w_next
-    mov eax, ecx
-    shr eax, 8
-    and eax, 15
-    mov ebx, edx
-    shr ebx, 4
-    and ebx, 0xF0
-    add eax, ebx
-    movzx eax, byte [ebp + eax]
-    add eax, [rt_paloff]
-    mov eax, [fog_pal + eax*4]
-    mov ebx, [esi]
+    movzx eax, ch
+    mov ah, dh
+    shr eax, 4
+    movzx eax, al
+    mov eax, [ebp + eax*4]
     and eax, 0x00FEFEFE
-    and ebx, 0x00FEFEFE
     shr eax, 1
-    shr ebx, 1
-    add eax, ebx
-    mov [esi], eax
+    and dword [esi], 0x00FEFEFE
+    shr dword [esi], 1
+    add [esi], eax
 %%w_next:
     add edi, 4
     add esi, 4
     add ecx, [s_u]
     add edx, [s_v]
-    mov eax, [s_iz]
-    add [c_iz], eax
+    add ebx, [s_iz]
     dec dword [pix_cnt]
-    jnz %%water_loop
+    jnz %%water_tail1
 %%advrow:
     mov esi, [seg_e1]
     mov eax, [esi+E_DX]
@@ -534,7 +725,6 @@ E_SIZE      equ 40
     inc dword [seg_y]
     jmp %%row
 %%ret:
-    popad
 %endmacro
 
 ; ---------------- swap two 5-dword vertices (macro) ----------------
@@ -553,10 +743,10 @@ E_SIZE      equ 40
 
 ; ---------------- render frame ----------------
 render_frame:
-    mov dword [pf_faces], 0
-    mov dword [pf_tris], 0
-    mov dword [pf_spans], 0
-    mov dword [pf_px], 0
+    ; 3D scene is rendered into the half-res buffer; HUD/held draw full-res
+    mov eax, [lfb_base]
+    mov [rt_lfb_save], eax
+    mov dword [lfb_base], fb_half
     call clear_zbuf
     call clear_sky
     cmp byte [underwater], 0
@@ -574,6 +764,11 @@ render_frame:
     mov byte [rt_pass], 1
     call render_pass
     call draw_highlight
+    ; restore display target and upscale 512x384 -> 1024x768
+    mov eax, [rt_lfb_save]
+    mov [lfb_base], eax
+    call upscale_half
+    call draw_held
     call draw_hud
     ret
 
@@ -608,35 +803,35 @@ draw_sun:
     cmp eax, 0x4000                 ; behind / too close to horizon plane
     jle .done
 
-    ; cx = HALF_W + ((sx<<16)/sz * FOCAL)>>16
+    ; cx = RENDER_HALF_W + ((sx<<16)/sz * RENDER_FOCAL)>>16
     mov eax, [sun_sx]
     cdq
     shld edx, eax, 16
     shl eax, 16
     idiv dword [sun_sz]
-    mov ebx, FOCAL
+    mov ebx, RENDER_FOCAL
     imul ebx
     shrd eax, edx, 16
     sar eax, 16
-    add eax, HALF_W
+    add eax, RENDER_HALF_W
     mov [sun_cx], eax
-    ; cy = HALF_H - ...
+    ; cy = RENDER_HALF_H - ...
     mov eax, [sun_sy]
     cdq
     shld edx, eax, 16
     shl eax, 16
     idiv dword [sun_sz]
-    mov ebx, FOCAL
+    mov ebx, RENDER_FOCAL
     imul ebx
     shrd eax, edx, 16
     sar eax, 16
-    mov ebx, HALF_H
+    mov ebx, RENDER_HALF_H
     sub ebx, eax
     mov [sun_cy], ebx
 
-    mov dword [sun_row], -74
+    mov dword [sun_row], -37
 .row:
-    mov dword [sun_col], -74
+    mov dword [sun_col], -37
 .col:
     mov eax, [sun_col]
     mov ebx, eax
@@ -645,34 +840,34 @@ draw_sun:
     mov edx, ecx
     imul ecx, ecx
     add eax, ecx                    ; d2
-    cmp eax, 74*74
+    cmp eax, 37*37
     jge .skip
     mov ecx, eax                    ; d2
     mov eax, [sun_cx]
     add eax, ebx
     test eax, eax
     js .skip
-    cmp eax, SCREEN_W
+    cmp eax, RENDER_W
     jge .skip
     mov esi, [sun_cy]
     add esi, edx
     test esi, esi
     js .skip
-    cmp esi, SCREEN_H
+    cmp esi, RENDER_H
     jge .skip
-    imul esi, esi, SCREEN_W
+    imul esi, esi, RENDER_W
     add esi, eax
     shl esi, 2
     add esi, [lfb_base]
-    cmp ecx, 24*24
+    cmp ecx, 12*12
     jge .glow
     mov dword [esi], 0x00FFF7D8
     jmp .skip
 .glow:
-    ; w = (74^2 - d2) * 28 >> 8  (~0..560, clamped 200)
-    mov eax, 74*74
+    ; w = (37^2 - d2) * 112 >> 8  (~0..599, clamped 200)
+    mov eax, 37*37
     sub eax, ecx
-    imul eax, eax, 28
+    imul eax, eax, 112
     shr eax, 8
     cmp eax, 200
     jbe .wok
@@ -715,32 +910,26 @@ draw_sun:
     mov [esi], edx
 .skip:
     inc dword [sun_col]
-    cmp dword [sun_col], 75
+    cmp dword [sun_col], 38
     jl .col
     inc dword [sun_row]
-    cmp dword [sun_row], 75
+    cmp dword [sun_row], 38
     jl .row
 .done:
     popad
     ret
 
 ; ---------------- render pass over faces ----------------
+FOG_FULL_Z  equ FOG_FULL_Y * 65536
+CH_Z_BACK   equ -12 * 65536
+CH_Z_FAR    equ (FOG_FULL_Y + 10) * 65536
+CH_MARGIN_X equ 20 * 65536
+CH_MARGIN_Y equ 18 * 65536
+SLOPE_X16   equ 0x10000                 ; tan(HFOV/2)  (512/512)
+SLOPE_Y16   equ 0x0C000                 ; tan(VFOV/2)  (384/512)
+LAT_MARGIN  equ 0x1999A                 ; 1.6 blocks
+
 render_pass:
-    cmp byte [rt_pass], 0
-    je .no_snap
-    mov eax, [pf_faces]
-    mov [pf1_faces], eax
-    mov eax, [pf_tris]
-    mov [pf1_tris], eax
-    mov eax, [pf_spans]
-    mov [pf1_spans], eax
-    mov eax, [pf_px]
-    mov [pf1_px], eax
-    mov dword [pf_faces], 0
-    mov dword [pf_tris], 0
-    mov dword [pf_spans], 0
-    mov dword [pf_px], 0
-.no_snap:
     mov eax, [player_x]
     mov [r_eye_x], eax
     mov eax, [player_y]
@@ -748,13 +937,78 @@ render_pass:
     mov [r_eye_y], eax
     mov eax, [player_z]
     mov [r_eye_z], eax
-    mov dword [r_i], 0
-    mov eax, [face_count]
-    mov [r_count], eax
+    mov dword [r_ci], 0
+.chunk:
+    mov eax, [r_ci]
+    cmp eax, NCHUNKS
+    jge .done
+    cmp dword [chunk_cnt + eax*4], 0
+    je .next_chunk
+    ; chunk center - eye -> fb_v
+    mov edx, [chunk_wx + eax*4]
+    sub edx, [r_eye_x]
+    mov [fb_v], edx
+    mov edx, [chunk_wy + eax*4]
+    sub edx, [r_eye_y]
+    mov [fb_v+4], edx
+    mov edx, [chunk_wz + eax*4]
+    sub edx, [r_eye_z]
+    mov [fb_v+8], edx
+    ; camera-space chunk center
+    mov esi, cam_R
+    mov edi, fb_v
+    DOT3
+    mov [fb_ccx], eax
+    mov esi, cam_U
+    mov edi, fb_v
+    DOT3
+    mov [fb_ccy], eax
+    mov esi, cam_F
+    mov edi, fb_v
+    DOT3
+    ; range cull: behind camera or fully fogged away
+    cmp eax, CH_Z_BACK
+    jl .next_chunk
+    cmp eax, CH_Z_FAR
+    jg .next_chunk
+    mov [fb_ccz], eax
+    ; |ccz| in eax, save in ebp? use ebx
+    mov ebx, eax
+    sar ebx, 31
+    xor eax, ebx
+    sub eax, ebx                    ; |ccz|
+    ; lateral X: |ccx| > |ccz|*SLOPE_X + CH_MARGIN_X
+    mov edx, eax
+    add edx, CH_MARGIN_X
+    mov ecx, [fb_ccx]
+    mov ebx, ecx
+    sar ebx, 31
+    xor ecx, ebx
+    sub ecx, ebx
+    cmp ecx, edx
+    jg .next_chunk
+    ; lateral Y: |ccy| > |ccz|*SLOPE_Y + CH_MARGIN_Y
+    mov esi, SLOPE_Y16
+    imul esi
+    shrd eax, edx, 16
+    add eax, CH_MARGIN_Y
+    mov ecx, [fb_ccy]
+    mov ebx, ecx
+    sar ebx, 31
+    xor ecx, ebx
+    sub ecx, ebx
+    cmp ecx, eax
+    jg .next_chunk
+    ; face range for this chunk
+    mov eax, [r_ci]
+    mov edx, [chunk_start + eax*4]
+    mov [r_i], edx
+    add edx, [chunk_cnt + eax*4]
+    mov [r_end], edx
 .face:
     mov eax, [r_i]
-    cmp eax, [r_count]
-    jge .done
+    cmp eax, [r_end]
+    jge .next_chunk
     imul eax, eax, FACE_SIZE
     add eax, face_buf
     mov [fb_faceptr], eax
@@ -768,7 +1022,6 @@ render_pass:
     cmp edx, BLK_WATER
     jne .next_face
 .blk_ok:
-    inc dword [pf_faces]
     ; direction
     movzx ecx, byte [eax+F_DIR]
     mov [fb_dir], ecx
@@ -822,13 +1075,14 @@ render_pass:
     mov [fb_ccz], eax
     cmp eax, -0x10000
     jl .next_face
+    cmp eax, FOG_FULL_Z
+    jge .next_face
 
-    ; lateral cull X: |ccx| > ccz*0.72 + 1.6 blocks (conservative, never clips visible faces)
-    mov eax, [fb_ccz]
-    mov esi, 0x0B852
+    ; lateral cull X: |ccx| > ccz*SLOPE_X + 1.6 blocks
+    mov esi, SLOPE_X16
     imul esi
     shrd eax, edx, 16
-    add eax, 0x1999A
+    add eax, LAT_MARGIN
     mov [fb_thr], eax
     mov eax, [fb_ccx]
     cdq
@@ -836,12 +1090,12 @@ render_pass:
     sub eax, edx
     cmp eax, [fb_thr]
     jg .next_face
-    ; lateral cull Y: |ccy| > ccz*0.56 + 1.6 blocks
+    ; lateral cull Y: |ccy| > ccz*SLOPE_Y + 1.6 blocks
     mov eax, [fb_ccz]
-    mov esi, 0x08F5C
+    mov esi, SLOPE_Y16
     imul esi
     shrd eax, edx, 16
-    add eax, 0x1999A
+    add eax, LAT_MARGIN
     mov [fb_thr], eax
     mov eax, [fb_ccy]
     cdq
@@ -850,7 +1104,7 @@ render_pass:
     cmp eax, [fb_thr]
     jg .next_face
 
-    ; fog palette offset and texture tile base
+    ; palette LUT base pointer: lut_pal + (dir*8 + fog)*16384 + tile*1024
     mov eax, [fb_ccz]
     sar eax, 16
     sub eax, 14
@@ -866,14 +1120,15 @@ render_pass:
 .fog_ok:
     mov edx, [fb_dir]
     shl edx, 3
-    add edx, eax                    ; palette row = dir*8 + fog
-    shl edx, 8                      ; index offset * 256
-    mov [rt_paloff], edx
+    add edx, eax                    ; palette row 0..47
+    shl edx, 12                     ; * 4096 entries
     mov ebx, [fb_faceptr]
-    movzx edx, byte [ebx+F_TILE]
-    shl edx, 8
-    add edx, tex_atlas
-    mov [rt_tex], edx
+    movzx eax, byte [ebx+F_TILE]
+    shl eax, 8                      ; * 256 entries
+    add eax, edx
+    shl eax, 2                      ; * 4 bytes
+    add eax, lut_pal
+    mov [rt_tex], eax
 
     ; ---- transform 4 corners to camera-space clip_in ----
     mov dword [fb_c], 0
@@ -938,17 +1193,32 @@ render_pass:
     cmp dword [fb_c], 4
     jl .corner
 
-    ; ---- near clip ----
+    ; ---- near clip (fast path: all corners in front) ----
+    cmp dword [clip_in+8], NEAR_Z
+    jl .do_clip
+    cmp dword [clip_in+28], NEAR_Z
+    jl .do_clip
+    cmp dword [clip_in+48], NEAR_Z
+    jl .do_clip
+    cmp dword [clip_in+68], NEAR_Z
+    jl .do_clip
+    mov dword [clip_n], 4
+    mov dword [clip_src], clip_in
+    jmp .clip_done
+.do_clip:
     CLIP_POLY
     cmp dword [clip_n], 3
     jl .next_face
+    mov dword [clip_src], clip_buf
+.clip_done:
 
     ; ---- project clipped vertices ----
     mov dword [fb_c], 0
 .proj:
     mov eax, [fb_c]
     imul eax, eax, NV_SIZE
-    lea esi, [clip_buf + eax]
+    mov esi, [clip_src]
+    add esi, eax
     lea edi, [proj_buf + eax]
     PROJ_VERT
     ; water uv scroll
@@ -966,127 +1236,104 @@ render_pass:
     cmp eax, [clip_n]
     jl .proj
 
-    ; ---- triangulate fan ----
+    ; ---- triangulate fan + inline rasterizer (no call/ret, no pushad) ----
     mov dword [fb_c], 2
 .tri:
     mov eax, [fb_c]
     cmp eax, [clip_n]
     jge .next_face
-    ; tri_buf[0] = proj[0], [1] = proj[i-1], [2] = proj[i]
+    ; vertex pointers: esi = proj[0], edi = proj[i-1], ebp = proj[i]
     mov esi, proj_buf
-    mov edi, tri_buf
-    mov ecx, 5
-    rep movsd
-    mov eax, [fb_c]
-    dec eax
+    mov ecx, eax
+    dec ecx
+    imul ecx, ecx, NV_SIZE
+    add ecx, proj_buf
+    mov edi, ecx
     imul eax, eax, NV_SIZE
-    lea esi, [proj_buf + eax]
-    mov edi, tri_buf + NV_SIZE
-    mov ecx, 5
-    rep movsd
-    mov eax, [fb_c]
-    imul eax, eax, NV_SIZE
-    lea esi, [proj_buf + eax]
-    mov edi, tri_buf + NV_SIZE * 2
-    mov ecx, 5
-    rep movsd
-    inc dword [pf_tris]
-    mov esi, tri_buf
-    call raster_tri
-    inc dword [fb_c]
-    jmp .tri
-
-.next_face:
-    inc dword [r_i]
-    jmp .face
-.done:
-    ret
-
-; ---------------- triangle rasterizer ----------------
-; ESI = 3 vertices (NV_SIZE each)
-raster_tri:
-    pushad
-    ; sort copied vertices by sy ascending
-    mov edi, tri_sorted
-    mov ecx, 15
-    rep movsd
-    ; v0 > v1 ?
-    mov esi, tri_sorted
-    mov edi, tri_sorted + NV_SIZE
+    add eax, proj_buf
+    mov ebp, eax
+    ; sort pointers by sy ascending (esi <= edi <= ebp)
     mov eax, [esi+4]
     cmp eax, [edi+4]
-    jle .s01_done
-    SWAPV
-.s01_done:
-    ; v1 > v2 ?
-    mov esi, tri_sorted + NV_SIZE
-    mov edi, tri_sorted + NV_SIZE * 2
+    jle .ts01
+    xchg esi, edi
+.ts01:
+    mov eax, [edi+4]
+    cmp eax, [ebp+4]
+    jle .ts12
+    xchg edi, ebp
+.ts12:
     mov eax, [esi+4]
     cmp eax, [edi+4]
-    jle .s12_done
-    SWAPV
-.s12_done:
-    ; v0 > v1 ?
-    mov esi, tri_sorted
-    mov edi, tri_sorted + NV_SIZE
+    jle .ts01b
+    xchg esi, edi
+.ts01b:
     mov eax, [esi+4]
-    cmp eax, [edi+4]
-    jle .s01b_done
-    SWAPV
-.s01b_done:
-
-    ; degenerate if y0 == y2
-    mov eax, [tri_sorted+4]
-    cmp eax, [tri_sorted+40+4]
-    jge .ret
+    cmp eax, [ebp+4]
+    jge .tnext                    ; degenerate y0 == y2
+    mov [tri_v0], esi
+    mov [tri_v1], edi
+    mov [tri_v2], ebp
+    mov dword [tri_slopes], 0
 
     ; e02 always
-    mov esi, tri_sorted
-    mov edi, tri_sorted + NV_SIZE * 2
+    mov edi, ebp
     mov ebx, edge_02
     EDGE_SETUP
 
     ; upper segment if y0 < y1: e01 + e02 over [y0,y1)
-    mov eax, [tri_sorted+4]
-    cmp eax, [tri_sorted+NV_SIZE+4]
-    jge .no_upper
-    mov esi, tri_sorted
-    mov edi, tri_sorted + NV_SIZE
+    mov esi, [tri_v0]
+    mov edi, [tri_v1]
+    mov eax, [esi+4]
+    cmp eax, [edi+4]
+    jge .tnou
     mov ebx, edge_01
     EDGE_SETUP
-    mov eax, [tri_sorted+4]
+    mov eax, [tri_v0]
+    mov eax, [eax+4]
     add eax, 32767
     sar eax, 16
     mov [seg_ys], eax
-    mov eax, [tri_sorted+NV_SIZE+4]
+    mov eax, [tri_v1]
+    mov eax, [eax+4]
     add eax, 32767
     sar eax, 16
     mov [seg_ye], eax
     mov dword [seg_e1], edge_01
     mov dword [seg_e2], edge_02
     SCAN_SEG
-.no_upper:
+.tnou:
     ; lower segment if y1 < y2: e12 + e02 over [y1,y2)
-    mov eax, [tri_sorted+NV_SIZE+4]
-    cmp eax, [tri_sorted+NV_SIZE*2+4]
-    jge .ret
-    mov esi, tri_sorted + NV_SIZE
-    mov edi, tri_sorted + NV_SIZE * 2
+    mov esi, [tri_v1]
+    mov edi, [tri_v2]
+    mov eax, [esi+4]
+    cmp eax, [edi+4]
+    jge .tnext
     mov ebx, edge_12
     EDGE_SETUP
-    mov eax, [tri_sorted+NV_SIZE+4]
+    mov eax, [tri_v1]
+    mov eax, [eax+4]
     add eax, 32767
     sar eax, 16
     mov [seg_ys], eax
-    mov eax, [tri_sorted+NV_SIZE*2+4]
+    mov eax, [tri_v2]
+    mov eax, [eax+4]
     add eax, 32767
     sar eax, 16
     mov [seg_ye], eax
     mov dword [seg_e1], edge_12
     mov dword [seg_e2], edge_02
     SCAN_SEG
-.ret:
-    popad
+.tnext:
+    inc dword [fb_c]
+    jmp .tri
+.next_face:
+    inc dword [r_i]
+    jmp .face
+.next_chunk:
+    inc dword [r_ci]
+    jmp .chunk
+.done:
     ret
 
 ; ---------------- project camera vertex function (for hud.inc) ----------------

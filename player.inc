@@ -204,9 +204,9 @@ collides:
     jl .hit
     cmp eax, WORLD_Y
     jge .next_x
-    ; index = (z*64 + x)*48 + y
+    ; index = (z*WORLD_X + x)*WORLD_Y + y
     mov eax, edi
-    shl eax, 6
+    shl eax, WORLD_XS
     add eax, esi
     imul eax, eax, WORLD_Y
     add eax, ebp

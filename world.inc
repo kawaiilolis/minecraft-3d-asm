@@ -276,9 +276,9 @@ gen_column:
 .cap_ok:
     mov [gw_h], eax
 
-    ; base index = (z*64 + x)*48
+    ; base index = (z*WORLD_X + x)*WORLD_Y
     mov eax, [gw_z]
-    shl eax, 6
+    shl eax, WORLD_XS
     add eax, [gw_x]
     imul eax, eax, WORLD_Y
     mov [gw_base], eax
@@ -376,12 +376,12 @@ gen_tree:
     jnz .no
     ; height / top block
     mov eax, [gw_z]
-    shl eax, 6
+    shl eax, WORLD_XS
     add eax, [gw_x]
     imul eax, eax, WORLD_Y
     mov [gw_base], eax
-    ; find surface y (scan down from 40)
-    mov ebx, 40
+    ; find surface y (scan down from WORLD_Y-8)
+    mov ebx, WORLD_Y - 8
 .scan:
     cmp ebx, 0
     jl .no
@@ -533,316 +533,392 @@ place_leaf:
     ret
 
 ; ---------------- find spawn position ----------------
-; sets player_x/z to center, player_y to top of column (16.16)
-find_spawn:
-    ; scan columns from center outward (square rings), pick dry land above sea
-    mov dword [sp_r], 0
-.ring:
-    mov eax, 32
-    sub eax, [sp_r]
-    mov [sp_z], eax                 ; z = 32 - r
-    mov [sp_z0], eax
-    mov eax, 32
-    add eax, [sp_r]
-    mov [sp_z1], eax                ; z = 32 + r
-.ring_z:
-    mov dword [sp_x], 0
-    mov eax, [sp_z]
-    ; x loops 32-r .. 32+r
-.ring_x:
-    ; compute x = 32 - r + sp_x
-    mov eax, 32
-    sub eax, [sp_r]
-    add eax, [sp_x]
+; spawn_try_col: EAX=x, ECX=z -> EAX=1 if accepted (sets player pos), 0 if not
+spawn_try_col:
+    pushad
     mov [sp_tx], eax
-    ; scan top down for first non-air
+    mov [sp_colz], ecx
+    ; base = world + (z*WORLD_X + x)*WORLD_Y
+    mov esi, ecx
+    shl esi, WORLD_XS
+    add esi, eax
+    imul esi, esi, WORLD_Y
+    add esi, world
+    ; scan top down for first non-air block
     mov ebx, WORLD_Y - 1
-.col_scan:
-    cmp ebx, 0
-    jl .col_next
-    push ebx
-    mov eax, [sp_tx]
-    mov ecx, [sp_z]
-    call get_block
-    pop ebx
-    test al, al
-    jz .scan_air
-    cmp al, BLK_LEAVES
-    je .col_next
-    cmp al, BLK_WATER
-    je .col_next
-    ; solid top at y=ebx; accept if dry (above sea level)
+.scan:
+    cmp byte [esi + ebx], 0
+    jne .top
+    dec ebx
+    jns .scan
+    jmp .fail
+.top:
+    movzx edx, byte [esi + ebx]
+    cmp edx, BLK_LEAVES
+    je .fail
+    cmp edx, BLK_WATER
+    je .fail
     cmp ebx, SEA_Y + 1
-    jl .col_next
+    jl .fail
     ; open-view check: reject columns with wood/leaves within radius 2 above ground
     mov dword [sp_dz], -2
-.sp_chk_z:
+.chk_z:
+    mov eax, [sp_colz]
+    add eax, [sp_dz]
+    test eax, eax
+    js .chk_z_next
+    cmp eax, WORLD_Z
+    jge .chk_z_next
+    imul esi, eax, WORLD_X
     mov dword [sp_dx], -2
-.sp_chk_x:
+.chk_x:
     mov eax, [sp_tx]
     add eax, [sp_dx]
     test eax, eax
-    js .sp_chk_next
+    js .chk_x_next
     cmp eax, WORLD_X
-    jge .sp_chk_next
-    mov ecx, [sp_z]
-    add ecx, [sp_dz]
-    test ecx, ecx
-    js .sp_chk_next
-    cmp ecx, WORLD_Z
-    jge .sp_chk_next
-    mov [sp_colx], eax
-    mov [sp_colz], ecx
-    lea edi, [ebx + 1]
-.sp_chk_y:
-    cmp edi, WORLD_Y
-    jge .sp_chk_next
-    push ebx
-    mov eax, [sp_colx]
-    mov ecx, [sp_colz]
-    mov ebx, edi
-    call get_block
-    mov edx, eax
-    pop ebx
-    cmp dl, BLK_WOOD
-    je .col_next
-    cmp dl, BLK_LEAVES
-    je .col_next
+    jge .chk_x_next
+    add eax, esi                    ; z*WORLD_X + x
+    imul eax, eax, WORLD_Y
+    add eax, ebx
+    lea edx, [world + eax + 1]      ; block above surface
+    mov edi, ebx
     inc edi
-    jmp .sp_chk_y
-.sp_chk_next:
+.chk_y:
+    cmp edi, WORLD_Y
+    jge .chk_x_next
+    movzx ecx, byte [edx]
+    cmp cl, BLK_WOOD
+    je .fail
+    cmp cl, BLK_LEAVES
+    je .fail
+    inc edx
+    inc edi
+    jmp .chk_y
+.chk_x_next:
     inc dword [sp_dx]
     cmp dword [sp_dx], 2
-    jle .sp_chk_x
+    jle .chk_x
+.chk_z_next:
     inc dword [sp_dz]
     cmp dword [sp_dz], 2
-    jle .sp_chk_z
-    ; spawn on top of this column
+    jle .chk_z
+    ; accept: stand on top of column
     mov eax, [sp_tx]
     shl eax, 16
     add eax, 32768
     mov [player_x], eax
-    mov eax, [sp_z]
+    mov eax, [sp_colz]
     shl eax, 16
     add eax, 32768
     mov [player_z], eax
-    inc ebx
-    mov eax, ebx
+    lea eax, [ebx + 1]
     shl eax, 16
     mov [player_y], eax
-    ret
-.scan_air:
-    dec ebx
-    jmp .col_scan
-.col_next:
-    inc dword [sp_x]
-    mov eax, 2
-    imul eax, [sp_r]
-    inc eax
-    cmp [sp_x], eax
-    jl .ring_x
-    ; next z in ring: only boundary z (z0 or z1) need full x loop; intermediate z need x at edges
-    ; simple approach: iterate all z in [z0,z1], all x in [z0,z1] => O(r^2) fine (max 21)
-    inc dword [sp_z]
-    mov eax, [sp_z1]
-    cmp [sp_z], eax
-    jle .ring_z
-    inc dword [sp_r]
-    cmp dword [sp_r], 15
-    jle .ring
-    ; fallback center
-    mov dword [player_x], 32*65536 + 32768
-    mov dword [player_z], 32*65536 + 32768
-    mov dword [player_y], 40*65536
-    ret
-
-; =====================================================================
-;  build_faces: scan world, emit visible block faces into face_buf
-; =====================================================================
-build_faces:
-    pushad
-    mov dword [face_count], 0
-    mov dword [gw_z], 0
-.z:
-    mov dword [gw_x], 0
-.x:
-    ; base = (z*64 + x)*48
-    mov eax, [gw_z]
-    shl eax, 6
-    add eax, [gw_x]
-    imul eax, eax, WORLD_Y
-    mov [gw_base], eax
-    xor ebx, ebx                    ; y
-.y:
-    mov eax, [gw_base]
-    add eax, ebx
-    movzx ecx, byte [world + eax]   ; blk
-    test ecx, ecx
-    jz .next_y
-    mov [bf_blk], ecx
-    mov [bf_y], ebx
-
-    ; ---- +X ----
-    mov eax, [gw_x]
-    cmp eax, WORLD_X - 1
-    jge .px_air
-    mov eax, [gw_base]
-    add eax, ebx
-    movzx edx, byte [world + eax + WORLD_Y]
-    jmp .px_chk
-.px_air:
-    xor edx, edx
-.px_chk:
-    call face_visible
-    test eax, eax
-    jz .no_px
-    mov dword [bf_dir], DIR_PX
-    call emit_face
-.no_px:
-    ; ---- -X ----
-    mov eax, [gw_x]
-    test eax, eax
-    jle .nx_air
-    mov eax, [gw_base]
-    add eax, ebx
-    movzx edx, byte [world + eax - WORLD_Y]
-    jmp .nx_chk
-.nx_air:
-    xor edx, edx
-.nx_chk:
-    call face_visible
-    test eax, eax
-    jz .no_nx
-    mov dword [bf_dir], DIR_NX
-    call emit_face
-.no_nx:
-    ; ---- +Z ----
-    mov eax, [gw_z]
-    cmp eax, WORLD_Z - 1
-    jge .pz_air
-    mov eax, [gw_base]
-    add eax, ebx
-    movzx edx, byte [world + eax + WORLD_X * WORLD_Y]
-    jmp .pz_chk
-.pz_air:
-    xor edx, edx
-.pz_chk:
-    call face_visible
-    test eax, eax
-    jz .no_pz
-    mov dword [bf_dir], DIR_PZ
-    call emit_face
-.no_pz:
-    ; ---- -Z ----
-    mov eax, [gw_z]
-    test eax, eax
-    jle .nz_air
-    mov eax, [gw_base]
-    add eax, ebx
-    movzx edx, byte [world + eax - WORLD_X * WORLD_Y]
-    jmp .nz_chk
-.nz_air:
-    xor edx, edx
-.nz_chk:
-    call face_visible
-    test eax, eax
-    jz .no_nz
-    mov dword [bf_dir], DIR_NZ
-    call emit_face
-.no_nz:
-    ; ---- +Y ----
-    cmp ebx, WORLD_Y - 1
-    jge .py_air
-    mov eax, [gw_base]
-    add eax, ebx
-    movzx edx, byte [world + eax + 1]
-    jmp .py_chk
-.py_air:
-    xor edx, edx
-.py_chk:
-    call face_visible
-    test eax, eax
-    jz .no_py
-    mov dword [bf_dir], DIR_PY
-    call emit_face
-.no_py:
-    ; ---- -Y ----
-    test ebx, ebx
-    jle .ny_air
-    mov eax, [gw_base]
-    add eax, ebx
-    movzx edx, byte [world + eax - 1]
-    jmp .ny_chk
-.ny_air:
-    xor edx, edx
-.ny_chk:
-    call face_visible
-    test eax, eax
-    jz .next_y
-    mov dword [bf_dir], DIR_NY
-    call emit_face
-
-.next_y:
-    inc ebx
-    cmp ebx, WORLD_Y
-    jl .y
-    inc dword [gw_x]
-    cmp dword [gw_x], WORLD_X
-    jl .x
-    inc dword [gw_z]
-    cmp dword [gw_z], WORLD_Z
-    jl .z
     popad
-    ret
-
-; face_visible: blk=[bf_blk], EDX=neighbor -> EAX 1/0
-face_visible:
-    test edx, edx
-    jz .yes                         ; neighbor air
-    cmp edx, BLK_WATER
-    jne .no
-    cmp dword [bf_blk], BLK_WATER
-    je .no
-.yes:
     mov eax, 1
     ret
-.no:
+.fail:
+    popad
     xor eax, eax
     ret
 
-; emit_face: blk=[bf_blk], dir=[bf_dir], x=[gw_x], y=[bf_y], z=[gw_z]
-emit_face:
+; scan columns from center outward (square rings), pick dry land above sea
+find_spawn:
+    mov dword [sp_r], 0
+.ring:
+    mov eax, [sp_r]
+    cmp eax, 24
+    jg .fallback
+    test eax, eax
+    jnz .ring_r
+    ; ring 0: single center column
+    mov eax, WORLD_X / 2
+    mov ecx, WORLD_Z / 2
+    call spawn_try_col
+    test eax, eax
+    jnz .done
+    jmp .next_ring
+.ring_r:
+    ; x0 = CX - r, x1 = CX + r, z0 = CZ - r, z1 = CZ + r
+    mov eax, WORLD_X / 2
+    sub eax, [sp_r]
+    mov [sp_x0], eax
+    mov ecx, eax
+    add ecx, [sp_r]
+    add ecx, [sp_r]
+    mov [sp_x1], ecx
+    mov eax, WORLD_Z / 2
+    sub eax, [sp_r]
+    mov [sp_z0], eax
+    mov ecx, eax
+    add ecx, [sp_r]
+    add ecx, [sp_r]
+    mov [sp_z1], ecx
+    ; top row: z = z0, x = x0..x1
+    mov eax, [sp_x0]
+.s1:
+    mov [sp_x], eax
+    mov ecx, [sp_z0]
+    call spawn_try_col
+    test eax, eax
+    jnz .done
+    mov eax, [sp_x]
+    inc eax
+    cmp eax, [sp_x1]
+    jle .s1
+    ; bottom row: z = z1, x = x0..x1
+    mov eax, [sp_x0]
+.s2:
+    mov [sp_x], eax
+    mov ecx, [sp_z1]
+    call spawn_try_col
+    test eax, eax
+    jnz .done
+    mov eax, [sp_x]
+    inc eax
+    cmp eax, [sp_x1]
+    jle .s2
+    ; left column: x = x0, z = z0+1..z1-1
+    mov eax, [sp_z0]
+    inc eax
+    mov [sp_z], eax
+.s3:
+    mov eax, [sp_x0]
+    mov ecx, [sp_z]
+    call spawn_try_col
+    test eax, eax
+    jnz .done
+    inc dword [sp_z]
+    mov eax, [sp_z]
+    cmp eax, [sp_z1]
+    jl .s3
+    ; right column: x = x1, z = z0+1..z1-1
+    mov eax, [sp_z0]
+    inc eax
+    mov [sp_z], eax
+.s4:
+    mov eax, [sp_x1]
+    mov ecx, [sp_z]
+    call spawn_try_col
+    test eax, eax
+    jnz .done
+    inc dword [sp_z]
+    mov eax, [sp_z]
+    cmp eax, [sp_z1]
+    jl .s4
+.next_ring:
+    inc dword [sp_r]
+    jmp .ring
+.fallback:
+    mov dword [player_x], (WORLD_X/2)*65536 + 32768
+    mov dword [player_z], (WORLD_Z/2)*65536 + 32768
+    mov dword [player_y], 40*65536
+.done:
+    ret
+
+; =====================================================================
+;  build_faces: scan world, emit visible block faces chunk-contiguously
+; =====================================================================
+
+; emit face for current block: ECX=blk, EBX=y, [gw_xc], [gw_zc]
+; %1=dir, %2=tile table
+%macro EMIT_FACE 2
     mov eax, [face_count]
     cmp eax, MAX_FACES
-    jge .full
+    jge %%full
     mov edi, eax
     shl edi, 3
     add edi, face_buf
-    mov eax, [gw_x]
+    mov eax, [gw_xc]
     mov [edi + F_X], al
-    mov eax, [bf_y]
-    mov [edi + F_Y], al
-    mov eax, [gw_z]
+    mov [edi + F_Y], bl
+    mov eax, [gw_zc]
     mov [edi + F_Z], al
-    mov eax, [bf_blk]
-    mov [edi + F_BLK], al
-    mov eax, [bf_dir]
-    mov [edi + F_DIR], al
-    ; tile lookup
-    mov ecx, [bf_blk]
-    cmp eax, DIR_PY
-    je .top
-    cmp eax, DIR_NY
-    je .bot
-    movzx edx, byte [block_tile_side + ecx]
-    jmp .tile_ok
-.top:
-    movzx edx, byte [block_tile_top + ecx]
-    jmp .tile_ok
-.bot:
-    movzx edx, byte [block_tile_bot + ecx]
-.tile_ok:
-    mov [edi + F_TILE], dl
+    mov [edi + F_BLK], cl
+    mov byte [edi + F_DIR], %1
+    movzx eax, byte [%2 + ecx]
+    mov [edi + F_TILE], al
     inc dword [face_count]
-.full:
+%%full:
+%endmacro
+
+; EDI = neighbor block. Solid: visible vs air/water; water: visible vs air only.
+%macro FACE_CHK 2
+    test edi, edi
+    jz %%emit
+    cmp ecx, BLK_WATER
+    je %%skip
+    cmp edi, BLK_WATER
+    jne %%skip
+%%emit:
+    EMIT_FACE %1, %2
+%%skip:
+%endmacro
+
+%macro BF_PX 0
+    cmp dword [gw_xc], WORLD_X - 1
+    jge %%air
+    movzx edi, byte [esi + WORLD_Y]
+    jmp %%chk
+%%air:
+    xor edi, edi
+%%chk:
+    FACE_CHK DIR_PX, block_tile_side
+%endmacro
+
+%macro BF_NX 0
+    cmp dword [gw_xc], 0
+    jle %%air
+    movzx edi, byte [esi - WORLD_Y]
+    jmp %%chk
+%%air:
+    xor edi, edi
+%%chk:
+    FACE_CHK DIR_NX, block_tile_side
+%endmacro
+
+%macro BF_PZ 0
+    cmp dword [gw_zc], WORLD_Z - 1
+    jge %%air
+    movzx edi, byte [esi + WORLD_X * WORLD_Y]
+    jmp %%chk
+%%air:
+    xor edi, edi
+%%chk:
+    FACE_CHK DIR_PZ, block_tile_side
+%endmacro
+
+%macro BF_NZ 0
+    cmp dword [gw_zc], 0
+    jle %%air
+    movzx edi, byte [esi - WORLD_X * WORLD_Y]
+    jmp %%chk
+%%air:
+    xor edi, edi
+%%chk:
+    FACE_CHK DIR_NZ, block_tile_side
+%endmacro
+
+%macro BF_PY 0
+    cmp ebx, WORLD_Y - 1
+    jge %%air
+    movzx edi, byte [esi + 1]
+    jmp %%chk
+%%air:
+    xor edi, edi
+%%chk:
+    FACE_CHK DIR_PY, block_tile_top
+%endmacro
+
+%macro BF_NY 0
+    test ebx, ebx
+    jle %%air
+    movzx edi, byte [esi - 1]
+    jmp %%chk
+%%air:
+    xor edi, edi
+%%chk:
+    FACE_CHK DIR_NY, block_tile_bot
+%endmacro
+
+build_faces:
+    pushad
+    mov dword [face_count], 0
+    mov dword [gw_cz], 0
+.cz:
+    mov dword [gw_cx], 0
+.cx:
+    mov dword [gw_cyc], 0
+.cyc:
+    ; chunk index ci = (cz*NCX + cx)*NCY + cyc
+    mov eax, [gw_cz]
+    imul eax, eax, NCX
+    add eax, [gw_cx]
+    imul eax, eax, NCY
+    add eax, [gw_cyc]
+    mov [gw_ci], eax
+    mov ecx, [face_count]
+    mov [chunk_start + eax*4], ecx
+    ; chunk center world coords (16.16)
+    mov edx, [gw_cx]
+    imul edx, edx, CHUNK_X
+    add edx, CHUNK_X / 2
+    shl edx, 16
+    mov [chunk_wx + eax*4], edx
+    mov edx, [gw_cyc]
+    imul edx, edx, CHUNK_Y
+    add edx, CHUNK_Y / 2
+    shl edx, 16
+    mov [chunk_wy + eax*4], edx
+    mov edx, [gw_cz]
+    imul edx, edx, CHUNK_Z
+    add edx, CHUNK_Z / 2
+    shl edx, 16
+    mov [chunk_wz + eax*4], edx
+    ; chunk base coords
+    mov eax, [gw_cz]
+    imul eax, eax, CHUNK_Z
+    mov [gw_zb], eax
+    mov eax, [gw_cx]
+    imul eax, eax, CHUNK_X
+    mov [gw_xb], eax
+    mov eax, [gw_cyc]
+    imul eax, eax, CHUNK_Y
+    mov [gw_yb], eax
+    mov dword [gw_z], 0
+.z:
+    mov eax, [gw_z]
+    add eax, [gw_zb]
+    mov [gw_zc], eax
+    mov dword [gw_x], 0
+.x:
+    mov eax, [gw_x]
+    add eax, [gw_xb]
+    mov [gw_xc], eax
+    ; esi = world + ((zc*WORLD_X + xc)*WORLD_Y + yb)
+    mov eax, [gw_zc]
+    shl eax, WORLD_XS
+    add eax, [gw_xc]
+    imul eax, eax, WORLD_Y
+    add eax, [gw_yb]
+    lea esi, [world + eax]
+    mov ebx, [gw_yb]
+    lea ebp, [ebx + CHUNK_Y]
+.y:
+    movzx ecx, byte [esi]
+    test ecx, ecx
+    jz .next_y
+    BF_PX
+    BF_NX
+    BF_PZ
+    BF_NZ
+    BF_PY
+    BF_NY
+.next_y:
+    inc ebx
+    inc esi
+    cmp ebx, ebp
+    jl .y
+    inc dword [gw_x]
+    cmp dword [gw_x], CHUNK_X
+    jl .x
+    inc dword [gw_z]
+    cmp dword [gw_z], CHUNK_Z
+    jl .z
+    ; record chunk face count
+    mov eax, [gw_ci]
+    mov ecx, [face_count]
+    sub ecx, [chunk_start + eax*4]
+    mov [chunk_cnt + eax*4], ecx
+    inc dword [gw_cyc]
+    cmp dword [gw_cyc], NCY
+    jl .cyc
+    inc dword [gw_cx]
+    cmp dword [gw_cx], NCX
+    jl .cx
+    inc dword [gw_cz]
+    cmp dword [gw_cz], NCZ
+    jl .cz
+    popad
     ret

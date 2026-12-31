@@ -82,23 +82,61 @@ clear_sky:
     xor ebx, ebx
 .row:
     mov eax, [sky_grad + ebx*4]
-    mov ecx, SCREEN_W
+    mov ecx, RENDER_W
     rep stosd
     inc ebx
-    cmp ebx, SCREEN_H
+    cmp ebx, RENDER_H
     jl .row
     ret
 .under:
     mov eax, COL_UNDERWATER
-    mov ecx, SCREEN_W * SCREEN_H
+    mov ecx, RENDER_W * RENDER_H
     rep stosd
     ret
 
 clear_zbuf:
     mov edi, zbuf
     xor eax, eax
-    mov ecx, SCREEN_W * SCREEN_H
+    mov ecx, RENDER_W * RENDER_H
     rep stosd
+    ret
+
+; ---------------- 2x upscale: fb_half (512x384) -> [lfb_base] (1024x768) ----------------
+; SSE2: each 4 half-res pixels expand to 8 full-res pixels via punpck; each
+; half-res row is written to two consecutive display rows. Needs CR4.OSFXSR.
+upscale_half:
+    pushad
+    mov esi, fb_half
+    mov edi, [lfb_base]
+    mov ebp, RENDER_H
+.row:
+    mov ecx, RENDER_W / 8
+    mov ebx, edi
+.col:
+    movdqa xmm0, [esi]
+    movdqa xmm2, [esi+16]
+    movdqa xmm1, xmm0
+    punpckldq xmm0, xmm0          ; a a b b -> 4 output px
+    punpckhdq xmm1, xmm1          ; c c d d
+    movdqa xmm3, xmm2
+    punpckldq xmm2, xmm2          ; e e f f
+    punpckhdq xmm3, xmm3          ; g g h h
+    movdqa [edi], xmm0
+    movdqa [edi+16], xmm1
+    movdqa [edi+32], xmm2
+    movdqa [edi+48], xmm3
+    movdqa [edi + SCREEN_W*4], xmm0
+    movdqa [edi + SCREEN_W*4 + 16], xmm1
+    movdqa [edi + SCREEN_W*4 + 32], xmm2
+    movdqa [edi + SCREEN_W*4 + 48], xmm3
+    add esi, 32
+    add edi, 64
+    dec ecx
+    jnz .col
+    lea edi, [ebx + SCREEN_W*8]
+    dec ebp
+    jnz .row
+    popad
     ret
 
 ; ---------------- 2D rect fill ----------------

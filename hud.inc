@@ -101,14 +101,14 @@ draw_line:
     mov eax, [dl_x]
     test eax, eax
     js .nopix
-    cmp eax, SCREEN_W
+    cmp eax, RENDER_W
     jge .nopix
     mov ebx, [dl_y]
     test ebx, ebx
     js .nopix
-    cmp ebx, SCREEN_H
+    cmp ebx, RENDER_H
     jge .nopix
-    imul ebx, ebx, SCREEN_W
+    imul ebx, ebx, RENDER_W
     add ebx, eax
     shl ebx, 2
     add ebx, [lfb_base]
@@ -215,6 +215,291 @@ draw_highlight:
     cmp dword [hl_idx], 12
     jl .edge
 .ret:
+    ret
+
+; ---------------- held block viewmodel ----------------
+; Textured parallelogram fill (affine inverse mapping) into current fb.
+; [hp_ox/hp_oy] texture (0,0) corner in pixels
+; [hp_ax/hp_ay] s edge vector in pixels (u: 0..1)
+; [hp_bx/hp_by] t edge vector in pixels (v: 0..1)
+; [hp_tex] 16x16 tile ptr, [hp_pal] 256-entry palette ptr
+fill_para:
+    pushad
+    ; corners: P0=O, P1=O+A, P2=O+A+B, P3=O+B
+    mov eax, [hp_ox]
+    mov ebx, [hp_oy]
+    mov [hp_pts+0], eax
+    mov [hp_pts+4], ebx
+    add eax, [hp_ax]
+    add ebx, [hp_ay]
+    mov [hp_pts+8], eax
+    mov [hp_pts+12], ebx
+    add eax, [hp_bx]
+    add ebx, [hp_by]
+    mov [hp_pts+16], eax
+    mov [hp_pts+20], ebx
+    mov eax, [hp_ox]
+    mov ebx, [hp_oy]
+    add eax, [hp_bx]
+    add ebx, [hp_by]
+    mov [hp_pts+24], eax
+    mov [hp_pts+28], ebx
+
+    ; det = ax*by - ay*bx (positive for all cube faces)
+    mov eax, [hp_ax]
+    imul dword [hp_by]
+    mov ecx, eax
+    mov edx, [hp_ay]
+    imul edx, [hp_bx]
+    sub ecx, edx
+    ; inverse mapping coefficients (16.16 face coord per pixel)
+    ; cux = (by<<16)/det ; cuy = -(bx<<16)/det
+    ; cvx = -(ay<<16)/det ; cvy = (ax<<16)/det
+    mov eax, [hp_by]
+    shl eax, 16
+    cdq
+    idiv ecx
+    mov [hp_cux], eax
+    mov eax, [hp_bx]
+    shl eax, 16
+    neg eax
+    cdq
+    idiv ecx
+    mov [hp_cuy], eax
+    mov eax, [hp_ay]
+    shl eax, 16
+    neg eax
+    cdq
+    idiv ecx
+    mov [hp_cvx], eax
+    ; v is kept pre-shifted >>4 (like SCAN_SEG) so texel index = (dh<<4)|col
+    sar eax, 4
+    mov [hp_cvu], eax
+    mov eax, [hp_ax]
+    shl eax, 16
+    cdq
+    idiv ecx
+    mov [hp_cvy], eax
+
+    ; y bounds from the 4 corners
+    mov eax, [hp_pts+4]
+    mov [hp_ymin], eax
+    mov [hp_ymax], eax
+    mov edx, 1
+.yb:
+    mov eax, [hp_pts + edx*8 + 4]
+    cmp eax, [hp_ymin]
+    jge .yb_hi
+    mov [hp_ymin], eax
+.yb_hi:
+    cmp eax, [hp_ymax]
+    jle .yb_next
+    mov [hp_ymax], eax
+.yb_next:
+    inc edx
+    cmp edx, 4
+    jl .yb
+
+    mov eax, [hp_ymin]
+    mov [hp_y], eax
+.row:
+    mov esi, [hp_y]
+    cmp esi, [hp_ymax]
+    jge .done
+    mov dword [hp_xmin], 0x7FFFFFFF
+    mov dword [hp_xmax], -0x7FFFFFFF
+    mov dword [hp_i], 0
+.edge:
+    mov esi, [hp_y]                 ; reload scanline y (clobbered by intersect)
+    mov edx, [hp_i]
+    mov ecx, edx
+    inc ecx
+    and ecx, 3
+    mov eax, [hp_pts + edx*8 + 4]   ; y0
+    mov ebx, [hp_pts + ecx*8 + 4]   ; y1
+    cmp eax, ebx
+    je .edge_next
+    jl .ord_ok
+    xchg eax, ebx
+    xchg edx, ecx
+.ord_ok:
+    cmp esi, eax
+    jl .edge_next
+    cmp esi, ebx
+    jge .edge_next
+    ; intersect edge at scanline y=esi
+    sub esi, eax                    ; y - y0
+    mov edi, [hp_pts + edx*8]       ; xlo
+    mov ebp, [hp_pts + ecx*8]       ; xhi
+    sub ebp, edi                    ; dx
+    mov ecx, ebx
+    sub ecx, eax                    ; dy edge
+    mov eax, ebp
+    shl eax, 16
+    imul eax, esi
+    cdq
+    idiv ecx
+    mov ecx, edi
+    shl ecx, 16
+    add eax, ecx                    ; x in 16.16
+    cmp eax, [hp_xmin]
+    jge .no_min
+    mov [hp_xmin], eax
+.no_min:
+    cmp eax, [hp_xmax]
+    jle .edge_next
+    mov [hp_xmax], eax
+.edge_next:
+    inc dword [hp_i]
+    cmp dword [hp_i], 4
+    jl .edge
+
+    ; pixel span [x0,x1) whose centers lie inside [xmin,xmax]
+    mov eax, [hp_xmin]
+    add eax, 32767
+    sar eax, 16
+    test eax, eax
+    jns .x0_ok
+    xor eax, eax
+.x0_ok:
+    mov [hp_x0], eax
+    mov eax, [hp_xmax]
+    add eax, 32767
+    sar eax, 16
+    cmp eax, SCREEN_W
+    jle .x1_ok
+    mov eax, SCREEN_W
+.x1_ok:
+    mov [hp_x1], eax
+    mov ebx, eax
+    sub ebx, [hp_x0]
+    jle .row_next
+
+    ; face coords (16.16, 0..65536) at first pixel center
+    mov esi, [hp_y]
+    ; X16 = (x0<<16)+32768 - (ox<<16)
+    mov eax, [hp_x0]
+    shl eax, 16
+    add eax, 32768
+    mov ecx, [hp_ox]
+    shl ecx, 16
+    sub eax, ecx
+    mov edi, eax                    ; X16
+    mov esi, [hp_cux]
+    imul esi
+    shrd eax, edx, 16
+    push ebx
+    mov ebx, eax                    ; cux*X16
+    ; Y16 = (y<<16)+32768 - (oy<<16)
+    mov eax, [hp_y]
+    shl eax, 16
+    add eax, 32768
+    mov ecx, [hp_oy]
+    shl ecx, 16
+    sub eax, ecx
+    mov ebp, eax                    ; Y16
+    mov esi, [hp_cuy]
+    imul esi
+    shrd eax, edx, 16
+    add eax, ebx
+    push eax                        ; u
+    ; v = cvx*X16 + cvy*Y16
+    mov eax, edi
+    mov esi, [hp_cvx]
+    imul esi
+    shrd eax, edx, 16
+    mov ebx, eax
+    mov eax, ebp
+    mov esi, [hp_cvy]
+    imul esi
+    shrd eax, edx, 16
+    add eax, ebx
+    sar eax, 4
+    mov edx, eax                    ; v >> 4
+    pop ecx                         ; u
+    pop ebx                         ; count
+
+    ; destination pointer
+    mov eax, [hp_y]
+    imul eax, eax, SCREEN_W
+    add eax, [hp_x0]
+    shl eax, 2
+    add eax, [lfb_base]
+    mov esi, eax
+    mov ebp, [hp_pal]
+.px:
+    movzx eax, ch
+    mov ah, dh
+    shr eax, 4
+    mov eax, [ebp + eax*4]
+    mov [esi], eax
+    add esi, 4
+    add ecx, [hp_cux]
+    add edx, [hp_cvu]
+    dec ebx
+    jnz .px
+.row_next:
+    inc dword [hp_y]
+    jmp .row
+.done:
+    popad
+    ret
+
+; draw held block cube bottom-right above hotbar
+HOLD_CX equ 850
+HOLD_Y0 equ 505
+HOLD_W  equ 60
+HOLD_TH equ 30
+HOLD_H  equ 88
+
+draw_held:
+    pushad
+    movzx eax, byte [hotbar_sel]
+    movzx eax, byte [hotbar + eax]
+    mov [hp_blk], eax
+
+    ; ---- left face (-X shading) ----
+    mov ecx, eax
+    movzx eax, byte [block_tile_side + ecx]
+    shl eax, 10
+    add eax, lut_pal + (DIR_NX * 8) * 16384
+    mov [hp_pal], eax
+    mov dword [hp_ox], HOLD_CX - HOLD_W
+    mov dword [hp_oy], HOLD_Y0 + HOLD_TH
+    mov dword [hp_ax], HOLD_W
+    mov dword [hp_ay], HOLD_TH
+    mov dword [hp_bx], 0
+    mov dword [hp_by], HOLD_H
+    call fill_para
+
+    ; ---- right face (+Z shading) ----
+    mov ecx, [hp_blk]
+    movzx eax, byte [block_tile_side + ecx]
+    shl eax, 10
+    add eax, lut_pal + (DIR_PZ * 8) * 16384
+    mov [hp_pal], eax
+    mov dword [hp_ox], HOLD_CX
+    mov dword [hp_oy], HOLD_Y0 + 2 * HOLD_TH
+    mov dword [hp_ax], HOLD_W
+    mov dword [hp_ay], -HOLD_TH
+    mov dword [hp_bx], 0
+    mov dword [hp_by], HOLD_H
+    call fill_para
+
+    ; ---- top face (+Y shading) ----
+    mov ecx, [hp_blk]
+    movzx eax, byte [block_tile_top + ecx]
+    shl eax, 10
+    add eax, lut_pal + (DIR_PY * 8) * 16384
+    mov [hp_pal], eax
+    mov dword [hp_ox], HOLD_CX
+    mov dword [hp_oy], HOLD_Y0
+    mov dword [hp_ax], HOLD_W
+    mov dword [hp_ay], HOLD_TH
+    mov dword [hp_bx], -HOLD_W
+    mov dword [hp_by], HOLD_TH
+    call fill_para
+    popad
     ret
 
 ; ---------------- centered text ----------------
