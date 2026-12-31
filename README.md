@@ -1,7 +1,7 @@
 # MINECRAFT 3D — PURE x86 ASSEMBLY EDITION
 
 Game voxel 3D kiểu Minecraft viết **100% bằng assembly x86 (NASM, 32-bit protected mode)**.
-Không C, không compiler, không file ảnh/texture ngoài — mọi thứ (thế giới, texture, palette, sky gradient) đều sinh bằng code ASM lúc chạy.
+Không C, không compiler, không file ảnh/texture ngoài — mọi thứ (thế giới, texture, palette, bầu trời gradient + mây) đều sinh bằng code ASM lúc chạy.
 Boot từ đĩa mềm 1.44MB trong QEMU, đồ họa 1024×768×32 (VBE linear framebuffer), renderer software có z-buffer.
 
 ## Build & chạy
@@ -28,8 +28,9 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 | Shift | chạy nhanh (khi bay: hạ xuống; Ctrl cũng hạ được) |
 | F | bật/tắt chế độ bay (Space bay lên) |
 | Chuột trái / Q | tấn công mob (trúng mob trước khối) hoặc đập khối |
-| Chuột phải | đặt khối đang chọn từ hotbar (vào ô kề mặt đang nhắm); đặt nước (id 7) sẽ chảy lan + rơi xuống |
-| E | mở/đóng túi đồ: 36 ô (27 kho + 9 hotbar), bảng creative 24 khối cuộn được, nhân vật Steve, kéo-thả bằng con trỏ ảo |
+| Chuột phải | đặt khối đang chọn từ hotbar (vào ô kề mặt đang nhắm); đặt nước (id 7) sẽ chảy lan + rơi xuống; cầm item: dùng item (ăn apple / ném pearl / nổ bomb) |
+| R | dùng item đang cầm (giống Chuột phải với item): APPLE hồi +6 HP, ENDER PEARL dịch chuyển 10 block tới trước, BOMB nổ phá khối + sát thương mob; kiếm (SWORD) chỉ cần cầm để đánh 9 sát thương |
+| E | mở/đóng túi đồ: 36 ô (27 kho + 9 hotbar), bảng creative 24 khối + 4 item cuộn được, nhân vật Steve, kéo-thả bằng con trỏ ảo |
 | Cuộn chuột | đổi ô hotbar (khi đang chơi) / cuộn bảng khối creative (khi mở túi đồ) |
 | 1 – 9 | chọn khối trên hotbar |
 | ESC | menu tạm dừng: Resume / New World / Quit (mũi tên hoặc W/S, xác nhận bằng Enter/Space, ESC để thoát) |
@@ -41,20 +42,23 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 - **Làng**: tự chọn vị trí đất khô gần giữa map, san phẳng bán kính 19, đường đá 3 ô hình chữ thập, 4 nhà (nền ván, tường ván, cột + diềm gỗ, cửa 2 ô, cửa sổ glowstone, mái gạch 2 lớp, bookshelf trong nhà), giếng nước 3×3 có mái, ruộng 9×5 (viền gỗ, mương nước, luống đất + cây trồng).
 - **Hang + lava dưới lòng đất**: carve bằng value-noise 3D lưới 32×9×32 (chỉ khoét đá, chừa trần ≥5 khối dưới đáy biển, cách mặt ≥6 khối); hang ở y ≤ 7 tự đầy **lava** (id 24, gây sát thương khi chạm).
 - **Nước chảy**: nguồn id 7 lan sang ô kề thành dòng cấp 2 (`26`) rồi cấp 1 (`25`), rơi xuống thành cột (`27`), tự rút khi mất nguồn; hàng đợi vòng 32768 ô, ngân sách 48 ô/tick, chỉ rebuild các chunk bị ảnh hưởng.
-- **16 mob** (4 zombie, 4 pig, 4 creeper, 4 **skeleton** thù địch): đi lang thang hoặc truy đuổi người chơi trong 14 khối (bật nhảy qua vật cản 1 khối), skeleton đánh cận chiến −2 HP; chân mob đung đưa theo chu kỳ bước đi, mob quay mặt theo hướng đi.
-- **Sinh tồn**: người chơi 20 HP (10 trái tim trên HUD), hurt flash + viền đỏ + iframe 12 tick, chết hồi sinh về điểm spawn với đủ máu.
-- ~600.000 mặt khối được tô bằng phần mềm (lưu cố định 1024 slot/chunk, tổng `faces_vis`): z-buffer, cắt mặt sau (backface + lateral cull), fog palette theo khoảng cách, trời gradient, mặt trời, pass nước trong suốt.
+- **16 mob** (4 zombie, 4 pig, 4 creeper, 4 **skeleton** thù địch): đi lang thang hoặc truy đuổi người chơi trong 12 khối (bật nhảy qua vật cản 1 khối), skeleton đánh cận chiến −2 HP mỗi 26 tick; tốc độ đi riêng từng loại (zombie 1000, pig 1200, creeper 1000, skeleton 1050 — chậm hơn mức 1500 cũ); mob chỉ sinh ở mặt đất khô thoáng (không sinh trên lá/gỗ/nước/lava, cần đủ khoảng trống trên đầu), hostile sinh cách người chơi ≥ 12 khối; chân mob đung đưa theo chu kỳ bước đi, mob quay mặt theo hướng đi.
+- **Sinh tồn**: người chơi 20 HP (10 trái tim trên HUD), hurt flash + viền đỏ + iframe 14 tick, chết hồi sinh về điểm spawn với đủ máu.
+- **4 item dùng được** (id 28..31, icon pixel-art 16×16 vẽ trong hotbar / túi đồ / tay cầm): **APPLE** ăn hồi +6 HP (chỉ tiêu khi HP < 20), **DIAMOND SWORD** cầm tay đánh mob 9 sát thương (thay vì 4), **ENDER PEARL** dịch chuyển 10 block theo hướng nhìn (dừng trước tường, không kẹt vào khối), **BOMB** nổ cầu bán kính ~2.5 block phá khối (trừ bedrock/nước/lava), gây 12 sát thương + knockback cho mob trong bán kính. Dùng bằng R hoặc Chuột phải; item tiêu hao khi dùng thành công, kiếm không bao giờ mất. Đầu game phát sẵn apple, kiếm, pearl, bomb trong ô kho + 1 ô cỏ; bảng creative cuộn thêm được 4 item.
+- **Hiệu ứng vỡ khối**: đập khối sinh 18 mảnh vụn màu theo vật liệu khối (biến thiên sáng/tối), kích thước 4..7 px, nảy/rơi có trọng lực + va chạm khối, bị che bởi z-buffer, mờ dần 8 tick cuối rồi tắt; item dùng cũng bắn burst hạt riêng (apple xanh, pearl tím, bomb lửa).
+- ~600.000 mặt khối được tô bằng phần mềm (lưu cố định 1024 slot/chunk, tổng `faces_vis`): z-buffer, cắt mặt sau (backface + lateral cull), fog palette theo khoảng cách, bầu trời gradient + mây, mặt trời có quầng, pass nước trong suốt.
 - **24 loại khối đặt được + lava** (obsidian, glowstone, băng, đất sét, mossy, gạch đỏ, xanh, bí ngô, bookshelf, lava) với 32 tile texture 16×16 sinh thủ tục.
-- **Túi đồ (E)**: 36 ô (27 kho + 9 hotbar), bảng creative 24 khối hiển thị cuộn được, kéo-thả item, xem trước nhân vật Steve vẽ bằng pixel rects.
+- **Đồ họa (round 6)**: ảnh bầu trời 512×384 dựng sẵn lúc boot (gradient 3 điểm zenith → azure → horizon + mây 2 octave value-noise có dải mây mờ dần, blit bằng 1 lệnh `rep movsd` mỗi khung); mặt trời đĩa sáng + corona ấm + quầng halo bậc hai; texture 16×16 phong phú hơn (cỏ có túm lá + viền răng cưa, đất có sỏi, đá có vết nứt chéo + mảnh khoáng sáng, vỏ gỗ có rãnh sâu, gỗ tròn có vân vòng, lá có đốm nắng/tối, ván có khe ghép, nước có glint, gạch có tint từng viên, glowstone lấp lánh, len dệt 2×2, sách có gáy vàng); khung ngắm khối 2 lớp (bóng tối + viền sáng `0xF4FAFF`), crosshair có viền tối tương phản, HUD góc trên-trái xếp lại không chồng chữ.
+- **Túi đồ (E)**: 36 ô (27 kho + 9 hotbar), bảng creative 24 khối + 4 item hiển thị cuộn được, kéo-thả item, xem trước nhân vật Steve vẽ bằng pixel rects.
 - FOV 90° ngang (`FOCAL = 512*65536` full-res / `RENDER_FOCAL = 256*65536` half-res).
-- Ngắm khối đang cầm ở góc dưới-phải (viewmodel 3 mặt: trái/phải/trên) vẽ bằng texture + palette LUT y như khối trong thế giới, đổi theo hotbar.
+- Ngắm khối đang cầm ở góc dưới-phải (viewmodel 3 mặt: trái/phải/trên) vẽ bằng texture + palette LUT y như khối trong thế giới, đổi theo hotbar; cầm item thì vẽ icon pixel-art phóng lớn thay khối.
 - Vật lý: trọng lực, nhảy (cao ~1.75 block), va chạm AABB, chạy nhanh, bay, bơi/lặn dưới nước (fog + màu nước đổi khi mắt dưới mặt nước), trồi lên bờ 1 block từ dưới nước.
-- Đập/đặt khối bằng raycast DDA (tầm với 6 khối), raycast mob (50 mẫu), wireframe khối đang nhắm, hotbar 9 ô, HUD (FPS, tọa độ, số mặt, tên khối, mode WALK/FLY/SWIM).
+- Đập/đặt khối bằng raycast DDA (tầm với 6 khối), raycast mob (50 mẫu), wireframe khối đang nhắm, hotbar 9 ô, HUD (FPS, tọa độ, số mặt, tên khối/item + công dụng, mode WALK/FLY/SWIM).
 - New World sinh lại địa hình + tìm điểm spawn thoáng (tránh cây trong bán kính 2).
 - Triple buffering 3 trang 3MB (9MB/16MB VRAM): VBE virtual height = 2304, `Y_OFFSET` = 0/768/1536; luôn vẽ vào trang kế tiếp trang đang hiển thị, flip sau khi vẽ xong → không nháy hình, không xé hình kể cả khi khung hình rất nhẹ (ngoài rìa map).
 - Giới hạn ~33 fps (tối thiểu 3 tick PIT = 30 ms mỗi khung) để đồng bộ nhịp quét màn hình, giảm CPU.
 - Font 8×16 bitmap sạch, 95 glyph ASCII 32..126; menu chỉ vẽ lại khi lựa chọn đổi, `keys_press` được xóa khi mở/thoát menu.
-- **Render nửa độ phân giải**: scene 3D vẽ vào `fb_half` 512×384 (z-buffer 512×384), sau đó phóng 2× lên trang hiển thị 1024×768 bằng SSE2 (`punpckldq`/`punpckhdq`); HUD, hotbar, crosshair, menu và khối cầm tay vẫn vẽ full-res.
+- **Render nửa độ phân giải**: scene 3D vẽ vào `fb_half` 512×384 (z-buffer 512×384), sau đó phóng 2× lên trang hiển thị 1024×768 bằng SSE2 (`punpckldq`/`punpckhdq`); particle (kiểm tra z-buffer), HUD, hotbar, crosshair, menu và khối cầm tay vẫn vẽ full-res.
 - **Tăng tốc raster**: bảng tra màu `lut_pal` (1.5 MB: 48 hàng palette × 32 tile × 256 texel, 24 vật liệu × 10 shade) để inner loop chỉ còn 1 lệnh `mov eax,[ebp+eax*4]`; edge setup dùng 1 phép chia nghịch đảo + 4 imul/shrd; fast path bỏ clip khi cả 4 đỉnh đã ở trước near plane; fan tam giác dùng con trỏ đỉnh, rasterizer inline trong vòng lặp mặt (không call/pushad).
 - **Chunk culling**: mặt khối lưu theo 4096 chunk 8×16×8 (`NCX=32, NCY=4, NCZ=32`), render duyệt từng chunk và loại cả chunk ngoài tầm nhìn/phía sau camera.
 - **Chuột IntelliMouse**: PS/2 sample rate 200, gói 4 byte (`mouse_len=4`), đọc nút giữa + wheel 4-bit (wheel-up = +1).
@@ -66,19 +70,22 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 |---|---|
 | `boot.asm` | boot sector: nạp kernel qua CHS, A20, GDT, nhảy sang 32-bit |
 | `kernel.asm` | entry, main loop, xử lý menu, new_world, BSS |
-| `defs.inc` | hằng số dùng chung |
-| `data.inc` | dữ liệu tĩnh: bảng góc mặt khối, chuỗi text, màu vật liệu |
+| `defs.inc` | hằng số dùng chung (khối, item, particle, mob, giao diện) |
+| `data.inc` | dữ liệu tĩnh: bảng góc mặt khối, chuỗi text, màu vật liệu, `inv_init`, `inv_pal_ids`, icon pixel-art 16×16 của item (`item_icons`/`item_pal`), bảng tốc độ/aggr/chiều cao mob |
 | `hw.inc` | VBE mode, IDT/PIC/PIT 100Hz, bàn phím + chuột PS/2, qemu_exit |
-| `gfx.inc` | clear framebuffer, vẽ hình chữ nhật, font, text, sin/cos |
-| `textures.inc` | palette, fog palette + render LUT (`lut_pal`), sky gradient, sinh texture atlas |
+| `gfx.inc` | clear framebuffer/clear_sky (blit `sky_img`), vẽ hình chữ nhật, font, text, sin/cos |
+| `textures.inc` | palette, fog palette + render LUT (`lut_pal`), sky gradient, sinh texture atlas (pattern 16×16 phong phú) |
+| `sky.inc` | dựng ảnh bầu trời 512×384 dựng sẵn: gradient 3 điểm + mây value-noise 2 octave (dải mây mờ dần) |
 | `world.inc` | get/set block, noise, sinh địa hình + cây, build_faces theo chunk, dirty rebuild, find_spawn |
 | `village.inc` | sinh hang + lava (value noise 3D), chọn vị trí làng, dựng nhà/đường/giếng/ruộng |
 | `water.inc` | mô phỏng nước chảy: hàng đợi lan/đọng, rút cạn, đánh dấu chunk dirty |
-| `render.inc` | camera basis, project, clip, edge setup + rasterize tam giác (macro), chunk culling, pass khối/nước, mặt trời |
-| `player.inc` | input, update_camera, vật lý, va chạm, DDA pick, đặt khối |
-| `hud.inc` | HUD, hotbar, crosshair, wireframe khối nhắm, viewmodel khối cầm tay, vẽ menu |
-| `inventory.inc` | túi đồ E: vẽ panel, kéo-thả slot, bảng creative, con trỏ ảo |
-| `mobs.inc` | AI/update mob (đi lang thang, truy đuổi, đánh), đung đưa chân, raycast + combat, vẽ mob kiểu box 3D |
+| `render.inc` | camera basis, project, clip, edge setup + rasterize tam giác (macro), chunk culling, pass khối/nước, mặt trời (đĩa + corona + halo) |
+| `particles.inc` | hệ hạt 96 slot: mảnh vỡ khối (`spawn_break_particles`), burst item (`spawn_burst`), vật lý rơi/nảy, vẽ full-res có kiểm tra z-buffer |
+| `items.inc` | item dùng được: `use_item` (apple hồi máu, pearl dịch chuyển, bomb nổ phá khối + sát thương mob), `consume_held`, vẽ icon pixel-art (`draw_item_icon`) |
+| `player.inc` | input (kể cả R dùng item), update_camera, vật lý, va chạm, DDA pick, đặt khối |
+| `hud.inc` | HUD, hotbar (icon khối/item), crosshair có viền, wireframe 2 lớp, viewmodel khối/item cầm tay, vẽ menu |
+| `inventory.inc` | túi đồ E: vẽ panel, kéo-thả slot, bảng creative (24 khối + 4 item), con trỏ ảo |
+| `mobs.inc` | AI/update mob (đi lang thang, truy đuổi, đánh), sinh mob trên đất khô thoáng, tốc độ theo loại, đung đưa chân, raycast + combat, vẽ mob kiểu box 3D |
 | `font8x16.inc` | dữ liệu font 8×16 (ASCII 32..126, bit 7 = pixel trái) |
 | `build.ps1`, `build.bat` | assemble kernel + boot, đóng gói `game.img` |
 | `run.bat`, `run_debug.bat` | chạy QEMU với cửa sổ SDL (chuột khóa khi click) |
@@ -89,7 +96,8 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 - Địa chỉ trong `kernel.lst`: nhãn trong `.text` là offset file (địa chỉ runtime = offset + `0x10000`), nhãn BSS là địa chỉ tuyệt đối.
 - Không có bộ nhớ động: mọi buffer (world, face_buf, zbuf, fb_half, tex_atlas, lut_pal…) là BSS tĩnh.
 - `_start` bật SSE2 (`CR0.EM=0`, `CR0.MP=1`, `CR4.OSFXSR|OSXMMEXCPT`) trước khi dùng `upscale_half`; upscale cần `fb_half` và trang framebuffer 16-byte aligned.
-- Render frame: lưu `lfb_base` (trang hiển thị kế tiếp) vào `rt_lfb_save`, trỏ `lfb_base` sang `fb_half`, chạy clear/zbuf/sun/2 pass/highlight, khôi phục `lfb_base`, gọi `upscale_half`, rồi vẽ held block + HUD full-res.
+- Render frame: lưu `lfb_base` (trang hiển thị kế tiếp) vào `rt_lfb_save`, trỏ `lfb_base` sang `fb_half`, chạy clear_sky (blit `sky_img`)/zbuf/sun/2 pass/highlight, khôi phục `lfb_base`, gọi `upscale_half`, `particles_draw`, rồi vẽ held block/item + HUD full-res.
+- Bầu trời: `build_sky_img` chạy 1 lần lúc boot, điền `sky_img` 512×384 (786 KB trong BSS) bằng gradient 3 điểm + mây 2 octave value-noise (lưới 32×16 và 16×8, hòa 3:1), dải mây mờ dần ở mép trên/dưới; mỗi khung `clear_sky` chỉ `rep movsd` toàn ảnh. Mặt trời là 3 vòng: đĩa 12 px, corona ấm tới bán kính 37, halo bậc hai (bình phương khoảng cách) tới bán kính 62.
 - Toàn bộ scene/UI là tiếng Anh ASCII 32..126 (font 8×16 trong `font8x16.inc`).
 - Triple buffer: VBE virtual height = 2304 (3 trang 768 dòng); `fb_page` = trang đang hiển thị, `lfb_base` luôn trỏ vào trang tiếp theo (không bao giờ là trang đang hiển thị hay trang vừa bị thay); `fb_flip()` ghi `VBE_DISPI_INDEX_Y_OFFSET` = `fb_page*768`, đổi `lfb_base` sang trang kế tiếp và chạm 1 pixel trang đang hiển thị để QEMU vẽ lại; menu chỉ vẽ lại khi lựa chọn đổi.
 - Vòng lặp chính: chỉ render khi `ticks - last_ticks >= 3` (PIT 100Hz → tối đa ~33 fps); lúc nhàn (`main_idle`) dùng HLT cho CPU nghỉ.

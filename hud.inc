@@ -190,7 +190,9 @@ draw_highlight:
     inc dword [hl_idx]
     cmp dword [hl_idx], 8
     jl .corner
-    ; edges
+    ; edges: pass 0 = dark underlay (+1,+1), pass 1 = bright selection line
+    mov dword [hl_pass], 0
+.pass:
     mov dword [hl_idx], 0
 .edge:
     mov eax, [hl_idx]
@@ -208,12 +210,25 @@ draw_highlight:
     mov ebx, [hl_pts + esi + 4]
     mov ecx, [hl_pts + edi + 0]
     mov edx, [hl_pts + edi + 4]
-    mov esi, 0x00222630
+    cmp dword [hl_pass], 0
+    jne .hl_bright
+    inc eax
+    inc ebx
+    inc ecx
+    inc edx
+    mov esi, 0x00141820
+    call draw_line
+    jmp .enext
+.hl_bright:
+    mov esi, 0x00F4FAFF
     call draw_line
 .enext:
     inc dword [hl_idx]
     cmp dword [hl_idx], 12
     jl .edge
+    inc dword [hl_pass]
+    cmp dword [hl_pass], 2
+    jl .pass
 .ret:
     ret
 
@@ -457,6 +472,18 @@ draw_held:
     movzx eax, byte [hotbar_sel]
     movzx eax, byte [hotbar + eax]
     mov [hp_blk], eax
+    test eax, eax
+    jz .done
+    cmp eax, NUM_BLOCKS
+    jb .block_model
+    ; item held: large 2D pixel-art icon in place of the cube
+    sub eax, ITEM_APPLE
+    mov ebx, HOLD_CX - 64
+    mov edx, HOLD_Y0 + 8
+    mov ecx, 8
+    call draw_item_icon
+    jmp .done
+.block_model:
 
     ; ---- left face (-X shading) ----
     mov ecx, eax
@@ -499,6 +526,7 @@ draw_held:
     mov dword [hp_bx], -HOLD_W
     mov dword [hp_by], HOLD_TH
     call fill_para
+.done:
     popad
     ret
 
@@ -595,7 +623,19 @@ draw_heart:
 ; ---------------- HUD ----------------
 draw_hud:
     pushad
-    ; crosshair
+    ; crosshair: dark outline for contrast, then bright arms
+    mov eax, HALF_W - 10
+    mov ebx, HALF_H - 1
+    mov ecx, 21
+    mov edx, 3
+    mov esi, 0x0020242C
+    call fb_fill
+    mov eax, HALF_W - 1
+    mov ebx, HALF_H - 10
+    mov ecx, 3
+    mov edx, 21
+    mov esi, 0x0020242C
+    call fb_fill
     mov eax, HALF_W - 9
     mov ebx, HALF_H
     mov ecx, 19
@@ -639,10 +679,10 @@ draw_hud:
     mov edi, 1
     call text_int
 
-    ; XYZ line
+    ; XYZ line (below the scaled FPS/FACES line which spans y=10..42)
     mov esi, s_xyz
     mov ebx, 12
-    mov edx, 28
+    mov edx, 44
     mov ecx, 1
     mov eax, 0x00E0F0FF
     mov edi, 1
@@ -650,7 +690,7 @@ draw_hud:
     mov eax, [player_x]
     sar eax, 16
     mov ebx, [t_x]
-    mov edx, 28
+    mov edx, 44
     mov ecx, 1
     mov esi, 0x00E0F0FF
     mov edi, 1
@@ -659,7 +699,7 @@ draw_hud:
     sar eax, 16
     mov ebx, [t_x]
     add ebx, 8
-    mov edx, 28
+    mov edx, 44
     mov ecx, 1
     mov esi, 0x00E0F0FF
     mov edi, 1
@@ -668,7 +708,7 @@ draw_hud:
     sar eax, 16
     mov ebx, [t_x]
     add ebx, 8
-    mov edx, 28
+    mov edx, 44
     mov ecx, 1
     mov esi, 0x00E0F0FF
     mov edi, 1
@@ -681,7 +721,7 @@ draw_hud:
 .mode_ok:
     mov ebx, [t_x]
     add ebx, 16
-    mov edx, 28
+    mov edx, 44
     mov ecx, 1
     mov eax, 0x0080FF90
     mov edi, 1
@@ -691,7 +731,7 @@ draw_hud:
     mov esi, s_water
     mov ebx, [t_x]
     add ebx, 8
-    mov edx, 28
+    mov edx, 44
     mov ecx, 1
     mov eax, 0x0060C8FF
     mov edi, 1
@@ -701,14 +741,14 @@ draw_hud:
     ; hints (top-left small)
     mov esi, s_hint1
     mov ebx, 12
-    mov edx, 46
+    mov edx, 58
     mov ecx, 1
     mov eax, 0x00D8E4F0
     mov edi, 1
     call text_out
     mov esi, s_hint2
     mov ebx, 12
-    mov edx, 60
+    mov edx, 72
     mov ecx, 1
     mov eax, 0x00D8E4F0
     mov edi, 1
@@ -777,9 +817,21 @@ draw_hud:
     mov edx, 42
     mov esi, 0x00363A42
     call fb_fill
-    ; icon (side tile)
+    ; icon (block tile or item art)
     mov eax, [hb_i]
     movzx eax, byte [hotbar + eax]
+    test eax, eax
+    jz .hb_icon_done
+    cmp eax, NUM_BLOCKS
+    jb .hb_blk_icon
+    sub eax, ITEM_APPLE
+    mov ebx, [hb_x]
+    add ebx, 6
+    mov edx, 718
+    mov ecx, 2
+    call draw_item_icon
+    jmp .hb_icon_done
+.hb_blk_icon:
     movzx eax, byte [block_tile_side + eax]
     mov ebx, [hb_x]
     add ebx, 6
@@ -787,6 +839,7 @@ draw_hud:
     mov ecx, 2
     mov esi, fog_pal + (DIR_PY * 8) * 1024
     call draw_tile_icon
+.hb_icon_done:
     ; selected frame
     mov eax, [hotbar_sel]
     cmp eax, [hb_i]

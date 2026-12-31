@@ -769,6 +769,7 @@ render_frame:
     mov eax, [rt_lfb_save]
     mov [lfb_base], eax
     call upscale_half
+    call particles_draw
     call draw_held
     call draw_hud
     ret
@@ -830,9 +831,9 @@ draw_sun:
     sub ebx, eax
     mov [sun_cy], ebx
 
-    mov dword [sun_row], -37
+    mov dword [sun_row], -62
 .row:
-    mov dword [sun_col], -37
+    mov dword [sun_col], -62
 .col:
     mov eax, [sun_col]
     mov ebx, eax
@@ -841,7 +842,7 @@ draw_sun:
     mov edx, ecx
     imul ecx, ecx
     add eax, ecx                    ; d2
-    cmp eax, 37*37
+    cmp eax, 62*62
     jge .skip
     mov ecx, eax                    ; d2
     mov eax, [sun_cx]
@@ -861,60 +862,81 @@ draw_sun:
     shl esi, 2
     add esi, [lfb_base]
     cmp ecx, 12*12
-    jge .glow
+    jge .not_disc
     mov dword [esi], 0x00FFF7D8
     jmp .skip
-.glow:
-    ; w = (37^2 - d2) * 112 >> 8  (~0..599, clamped 200)
+.not_disc:
+    cmp ecx, 37*37
+    jge .halo
+    ; inner warm corona: w = (37^2 - d2) * 112 >> 8, clamped 200
     mov eax, 37*37
     sub eax, ecx
     imul eax, eax, 112
     shr eax, 8
     cmp eax, 200
-    jbe .wok
+    jbe .gwok
     mov eax, 200
-.wok:
+.gwok:
+    mov edi, 0x00FFF4BE             ; warm sunlight tint
+    jmp .blend
+.halo:
+    ; outer soft halo: quadratic falloff w = (62^2 - d2)^2 >> 16, clamped 44
+    mov eax, 62*62
+    sub eax, ecx
+    imul eax, eax
+    shr eax, 16
+    cmp eax, 44
+    jbe .hwok
+    mov eax, 44
+.hwok:
+    mov edi, 0x00FFE6B4             ; pale golden haze
+.blend:
     mov ecx, eax                    ; w
     mov ebx, [esi]
     ; R
     mov edx, ebx
     shr edx, 16
     and edx, 255
-    mov edi, 255
-    sub edi, edx
-    imul edi, ecx
-    shr edi, 8
-    add edx, edi
+    mov eax, edi
+    shr eax, 16
+    and eax, 255
+    sub eax, edx
+    imul eax, ecx
+    sar eax, 8
+    add edx, eax
     shl edx, 16
     mov [sun_tr], edx
     ; G
     mov edx, ebx
     shr edx, 8
     and edx, 255
-    mov edi, 244
-    sub edi, edx
-    imul edi, ecx
-    shr edi, 8
-    add edx, edi
+    mov eax, edi
+    shr eax, 8
+    and eax, 255
+    sub eax, edx
+    imul eax, ecx
+    sar eax, 8
+    add edx, eax
     shl edx, 8
     or [sun_tr], edx
     ; B
     mov edx, ebx
     and edx, 255
-    mov edi, 190
-    sub edi, edx
-    imul edi, ecx
-    shr edi, 8
-    add edx, edi
+    mov eax, edi
+    and eax, 255
+    sub eax, edx
+    imul eax, ecx
+    sar eax, 8
+    add edx, eax
     or [sun_tr], edx
     mov edx, [sun_tr]
     mov [esi], edx
 .skip:
     inc dword [sun_col]
-    cmp dword [sun_col], 38
+    cmp dword [sun_col], 63
     jl .col
     inc dword [sun_row]
-    cmp dword [sun_row], 38
+    cmp dword [sun_row], 63
     jl .row
 .done:
     popad

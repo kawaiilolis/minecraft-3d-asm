@@ -203,9 +203,9 @@ handle_inv_input:
     test eax, eax
     js .h_sto
     add eax, [inv_pal_scroll]
-    inc eax
-    cmp eax, NUM_BLOCKS
+    cmp eax, PAL_N
     jge .h_done
+    movzx eax, byte [inv_pal_ids + eax]
     mov dword [hover_kind], 1
     mov [hover_blk], eax
     jmp .h_done
@@ -356,6 +356,17 @@ draw_slot:
     mov eax, [ds_blk]
     test eax, eax
     jz .done
+    cmp eax, NUM_BLOCKS
+    jb .is_block
+    sub eax, ITEM_APPLE
+    mov ebx, [ds_x]
+    add ebx, 6
+    mov edx, [ds_y]
+    add edx, 6
+    mov ecx, 2
+    call draw_item_icon
+    jmp .done
+.is_block:
     movzx eax, byte [block_tile_side + eax]
     mov ebx, [ds_x]
     add ebx, 6
@@ -482,9 +493,9 @@ draw_inventory:
 .pal:
     mov eax, [di_i]
     add eax, [inv_pal_scroll]
-    inc eax
-    cmp eax, NUM_BLOCKS
+    cmp eax, PAL_N
     jge .pal_next
+    movzx eax, byte [inv_pal_ids + eax]
     mov [di_blk], eax
     mov eax, [di_i]
     xor edx, edx
@@ -651,6 +662,17 @@ draw_inventory:
     mov eax, [inv_hold]
     test eax, eax
     jz .done
+    cmp eax, NUM_BLOCKS
+    jb .hold_blk
+    sub eax, ITEM_APPLE
+    mov ebx, [cur_x]
+    add ebx, 12
+    mov edx, [cur_y]
+    add edx, 12
+    mov ecx, 2
+    call draw_item_icon
+    jmp .hold_nm
+.hold_blk:
     movzx eax, byte [block_tile_side + eax]
     mov ebx, [cur_x]
     add ebx, 12
@@ -659,6 +681,7 @@ draw_inventory:
     mov ecx, 2
     mov esi, fog_pal + (DIR_PY * 8) * 1024
     call draw_tile_icon
+.hold_nm:
     mov eax, [inv_hold]
     mov esi, [block_names + eax*4]
     xor ecx, ecx

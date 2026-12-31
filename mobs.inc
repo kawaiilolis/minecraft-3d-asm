@@ -66,9 +66,11 @@ atan2_16:
 
 ; ---------------- place one mob at a random spot near the player ----------------
 ; EDI = mob pointer. Keeps MOB_TYPE, resets the rest. Clobbers all.
+; Validates: surface is real ground (never water/lava/tree), surface y >= SEA_Y+1,
+; and enough air headroom for the mob. Hostiles keep >= MOB_SPAWN_DIST_HOSTILE blocks.
 mob_place_random:
     mov [mpr_ptr], edi
-    mov dword [mpr_try], 32
+    mov dword [mpr_try], 48
 .retry:
     call mob_rand
     mov ecx, eax
@@ -78,13 +80,13 @@ mob_place_random:
     shr ebx, 5
     and ebx, 31
     sub ebx, 16                     ; dz blocks -16..15
-    ; minimum distance: 4 blocks normally, 9 for hostiles
-    mov esi, 4                      ; (iabs clobbers EDX, so keep min distance in ESI)
+    ; minimum distance: 4 blocks normally, 12 for hostiles (Chebyshev)
+    mov esi, 4
     mov eax, [mpr_ptr]
     mov eax, [eax + MOB_TYPE]
     cmp dword [mob_aggr_tab + eax*4], 0
     je .mind_ok
-    mov esi, 9
+    mov esi, MOB_SPAWN_DIST_HOSTILE
 .mind_ok:
     mov eax, ecx
     iabs eax
@@ -121,7 +123,7 @@ mob_place_random:
     mov eax, WORLD_Z - 3
 .zhi_ok:
     mov [mpr_z], eax
-    ; scan down for top non-air
+    ; scan down: first non-air block = surface (so tree canopy is always hit first)
     mov ebx, WORLD_Y - 4
 .scan:
     mov eax, [mpr_x]
@@ -133,23 +135,42 @@ mob_place_random:
     jns .scan
     jmp .next
 .found:
+    ; reject water / flowing water / lava / leaves / wood logs
     cmp al, BLK_WATER
     je .next
     cmp al, BLK_WFLOW
     jae .next
+    cmp al, BLK_LAVA
+    je .next
     cmp al, BLK_LEAVES
+    je .next
+    cmp al, BLK_WOOD
     je .next
     cmp ebx, SEA_Y + 1
     jl .next
-    ; headroom: block above must be air
+    ; headroom: cells above the surface must all be air for the mob's height
+    mov [mpr_y], ebx
+    mov edx, [mpr_ptr]
+    mov eax, [edx + MOB_TYPE]
+    mov eax, [mob_height_tab + eax*4]
+    add eax, 65535
+    shr eax, 16
+    test eax, eax
+    jnz .hc_ok
+    mov eax, 1
+.hc_ok:
+    mov [mpr_hc], eax
+.hc_lp:
+    inc ebx
     mov eax, [mpr_x]
     mov ecx, [mpr_z]
-    inc ebx
     call get_block
-    dec ebx
     test al, al
     jnz .next
-    ; place
+    dec dword [mpr_hc]
+    jnz .hc_lp
+    ; placed: stand one block above the ground cell
+    mov ebx, [mpr_y]
     mov edi, [mpr_ptr]
     mov dword [edi + MOB_VY], 0
     mov dword [edi + MOB_HP], 20
@@ -190,18 +211,14 @@ mob_place_random:
 .next:
     dec dword [mpr_try]
     jnz .retry
-    ; fallback: drop next to the player
+    ; no valid spot found: stay dormant and retry later (never teleport onto the player)
     mov edi, [mpr_ptr]
-    mov eax, [player_x]
-    add eax, 8 * 65536
-    mov [edi + MOB_MX], eax
-    mov eax, [player_y]
-    mov [edi + MOB_MY], eax
-    mov eax, [player_z]
-    mov [edi + MOB_MZ], eax
+    mov dword [edi + MOB_MX], 0
+    mov dword [edi + MOB_MY], 0
+    mov dword [edi + MOB_MZ], 0
     mov dword [edi + MOB_VY], 0
     mov dword [edi + MOB_HP], 20
-    mov dword [edi + MOB_STATE], 1
+    mov dword [edi + MOB_STATE], 0
     mov dword [edi + MOB_HURT], 0
     mov dword [edi + MOB_KVX], 0
     mov dword [edi + MOB_KVZ], 0
@@ -209,7 +226,7 @@ mob_place_random:
     mov dword [edi + MOB_ANIM], 0
     mov dword [edi + MOB_ATKCD], 0
     mov dword [edi + MOB_YAW], 0
-    mov dword [edi + MOB_TIMER], 120
+    mov dword [edi + MOB_TIMER], 200
     ret
 
 ; ---------------- spawn all mobs around the player ----------------
@@ -327,16 +344,16 @@ update_mobs:
     mov [um_dz], ebx
     mov edx, eax
     iabs edx
-    cmp edx, 14 * 65536
+    cmp edx, MOB_CHASE_H
     jg .wander
     mov edx, ebx
     iabs edx
-    cmp edx, 14 * 65536
+    cmp edx, MOB_CHASE_H
     jg .wander
     mov edx, [player_y]
     sub edx, [ecx + MOB_MY]
     iabs edx
-    cmp edx, 8 * 65536
+    cmp edx, MOB_CHASE_V
     jg .wander
     ; in range: face player
     mov eax, [um_dx]
@@ -361,10 +378,10 @@ update_mobs:
     jg .chase_move
     cmp dword [ecx + MOB_ATKCD], 0
     jne .chase_move
-    mov eax, 2
+    mov eax, MOB_DMG_HOSTILE
     call hurt_player
     mov ecx, [um_ptr]
-    mov dword [ecx + MOB_ATKCD], 18
+    mov dword [ecx + MOB_ATKCD], MOB_ATKCD_HOSTILE
 .chase_move:
     jmp .ai_move
 .wander:
@@ -418,14 +435,18 @@ update_mobs:
 .ai_move:
     mov dword [um_moved], 0
     mov ecx, [um_ptr]
+    mov edx, [ecx + MOB_TYPE]
+    mov edx, [mob_speed_tab + edx*4]
+    mov [um_spd], edx
     mov eax, [ecx + MOB_YAW]
     call sin16
-    imul eax, eax, MOB_SPEED
+    imul eax, [um_spd]
     sar eax, 16
     mov [um_vx], eax
+    mov ecx, [um_ptr]
     mov eax, [ecx + MOB_YAW]
     call cos16
-    imul eax, eax, MOB_SPEED
+    imul eax, [um_spd]
     sar eax, 16
     mov [um_vz], eax
     ; ---- move X ----
@@ -445,7 +466,7 @@ update_mobs:
     ; hop over 1-block obstacles
     cmp dword [ecx + MOB_VY], 0
     jne .mx_done
-    mov dword [ecx + MOB_VY], 5600
+    mov dword [ecx + MOB_VY], MOB_HOP_VY
     jmp .mx_done
 .mx_ok:
     mov eax, [um_nx]
@@ -469,7 +490,7 @@ update_mobs:
     mov dword [ecx + MOB_TIMER], 1
     cmp dword [ecx + MOB_VY], 0
     jne .mz_done
-    mov dword [ecx + MOB_VY], 5600
+    mov dword [ecx + MOB_VY], MOB_HOP_VY
     jmp .mz_done
 .mz_ok:
     mov eax, [um_ny]
@@ -638,7 +659,14 @@ attack_mob:
     imul eax, eax, MOB_STRIDE
     add eax, mobs
     mov [atk_ptr], eax
-    sub dword [eax + MOB_HP], 4
+    mov edx, 4
+    movzx ecx, byte [hotbar_sel]
+    movzx ecx, byte [hotbar + ecx]
+    cmp ecx, ITEM_SWORD
+    jne .dmg_ok
+    mov edx, ITEM_SWORD_DMG
+.dmg_ok:
+    sub [eax + MOB_HP], edx
     mov dword [eax + MOB_HURT], 15
     mov ecx, [cam_fx]
     sar ecx, 2
@@ -650,7 +678,7 @@ attack_mob:
     jg .alive
     mov dword [eax + MOB_HP], 0
     mov dword [eax + MOB_STATE], 0
-    mov dword [eax + MOB_TIMER], 600
+    mov dword [eax + MOB_TIMER], 500
     mov dword [eax + MOB_KVX], 0
     mov dword [eax + MOB_KVZ], 0
     mov dword [eax + MOB_HURT], 0

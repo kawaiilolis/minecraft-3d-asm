@@ -237,25 +237,50 @@ build_sky_grad:
 p_grass_top:
     mov eax, ecx
     and eax, 7
-    add eax, 7
+    add eax, 6
     mov edx, ecx
     shr edx, 3
     and edx, 1
     add eax, edx
+    ; leaf tufts and darker clumps
+    mov edx, [tp_px]
+    imul edx, edx, 5
+    mov edi, ebx
+    imul edi, edi, 3
+    add edx, edi
+    xor edx, ecx
+    and edx, 31
+    cmp edx, 1
+    jne .n1
+    mov eax, 15
+.n1:
+    cmp edx, 9
+    jne .n2
+    mov eax, 3
+.n2:
     add eax, 32                     ; mat 2
     ret
 
 p_grass_side:
+    ; ragged turf fringe on top: depth 3..6 rows varies with column
+    mov edx, [tp_px]
+    imul edx, edx, 5
+    add edx, 3
+    and edx, 3
+    add edx, 3
+    shl edx, 4
     mov eax, ebx
     shl eax, 4
-    mov edx, ecx
-    and edx, 7
-    add eax, edx
-    cmp eax, 66
+    add eax, 8
+    cmp eax, edx
     jge .dirt
     mov eax, ecx
     and eax, 7
     add eax, 7
+    mov edx, ecx
+    shr edx, 4
+    and edx, 1
+    add eax, edx
     add eax, 32
     ret
 .dirt:
@@ -263,6 +288,16 @@ p_grass_side:
     shr eax, 4
     and eax, 7
     add eax, 5
+    mov edx, ecx
+    and edx, 1
+    add eax, edx
+    ; occasional dark root / pebble in the dirt band
+    mov edx, ecx
+    shr edx, 8
+    and edx, 15
+    jnz .d_ok
+    mov eax, 2
+.d_ok:
     add eax, 16
     ret
 
@@ -274,6 +309,22 @@ p_dirt:
     mov edx, ecx
     and edx, 1
     add eax, edx
+    ; pebbles: rare light stone bit and dark crevice
+    mov edx, [tp_px]
+    imul edx, edx, 7
+    mov edi, ebx
+    shl edi, 1
+    add edx, edi
+    xor edx, ecx
+    and edx, 31
+    cmp edx, 2
+    jne .d_n1
+    mov eax, 14
+.d_n1:
+    cmp edx, 17
+    jne .d_n2
+    mov eax, 2
+.d_n2:
     add eax, 16
     ret
 
@@ -283,9 +334,30 @@ p_stone:
     and eax, 7
     add eax, 6
     test ecx, 7
-    jnz .ok
+    jnz .st_v
     mov eax, 4
-.ok:
+.st_v:
+    ; diagonal wavy crack line
+    mov edx, [tp_px]
+    mov edi, edx
+    shl edi, 1
+    add edx, edi                    ; px*3
+    add edx, ebx
+    and edx, 15
+    jnz .st_s
+    mov eax, 2
+    ret
+.st_s:
+    ; bright mineral flecks
+    mov edx, [tp_px]
+    imul edx, edx, 5
+    add edx, ebx
+    xor edx, ecx
+    and edx, 31
+    cmp edx, 3
+    jne .st_d
+    mov eax, 15
+.st_d:
     ret
 
 p_cobble:
@@ -351,20 +423,27 @@ p_wood_side:
     shr edx, 4
     and edx, 1
     add eax, edx
+    ; deep bark groove every 16 px along a diagonal
+    mov edx, [tp_px]
+    imul edx, edx, 5
+    add edx, ebx
+    and edx, 15
+    jnz .ws_n
+    mov eax, 2
+.ws_n:
     add eax, 48                     ; mat 3
     ret
 
 p_wood_top:
+    ; concentric growth rings from squared radial distance
     mov eax, [tp_px]
     sub eax, 7
-    iabs eax
+    imul eax, eax
     mov edx, ebx
     sub edx, 7
-    iabs edx
-    cmp eax, edx
-    jae .max_ok
-    mov eax, edx
-.max_ok:
+    imul edx, edx
+    add eax, edx                    ; dx^2 + dy^2 (0..98)
+    shr eax, 3
     mov edx, ecx
     and edx, 1
     add eax, edx
@@ -388,6 +467,19 @@ p_leaves:
     jne .n2
     mov eax, 12
 .n2:
+    ; sunlit leaf sparkles and dark gaps
+    mov edx, [tp_px]
+    imul edx, edx, 3
+    xor edx, ebx
+    add edx, ecx
+    and edx, 15
+    jnz .lv_n1
+    mov eax, 15
+.lv_n1:
+    cmp edx, 7
+    jne .lv_n2
+    mov eax, 1
+.lv_n2:
     add eax, 64                     ; mat 4
     ret
 
@@ -408,6 +500,20 @@ p_planks:
     jnz .n1
     sub eax, 2
 .n1:
+    ; alternate board rows slightly lighter
+    mov edx, ebx
+    shr edx, 2
+    and edx, 1
+    add eax, edx
+    ; staggered vertical board joint every 16 px
+    mov edx, ebx
+    shr edx, 2
+    imul edx, edx, 5
+    add edx, [tp_px]
+    and edx, 15
+    jnz .n2
+    mov eax, 3
+.n2:
     add eax, 112                    ; mat 7
     ret
 
@@ -425,6 +531,14 @@ p_water:
     jnz .nw
     add eax, 3
 .nw:
+    ; glints on crests
+    mov edx, [tp_px]
+    add edx, ebx
+    add edx, ecx
+    and edx, 15
+    jnz .nspk
+    mov eax, 15
+.nspk:
     add eax, 96                     ; mat 6
     ret
 
@@ -471,6 +585,14 @@ p_brick:
     jne .ok
     add eax, 2
 .ok:
+    ; per-brick brightness tint (checker of brick cells)
+    mov edx, [tp_px]
+    shr edx, 2
+    mov edi, ebx
+    shr edi, 2
+    add edx, edi
+    and edx, 1
+    add eax, edx
     add eax, 176                    ; mat 11
     ret
 .mortar:
@@ -548,6 +670,12 @@ p_glow:
     jae .n
     add eax, 2
 .n:
+    ; bright crystal sparkles
+    mov edx, ecx
+    and edx, 7
+    jnz .nn
+    mov eax, 15
+.nn:
     cmp eax, 15
     jle .ok
     mov eax, 15
@@ -638,6 +766,14 @@ p_redwool:
     jnz .n
     add eax, 2
 .n:
+    ; 2x2 woven threads
+    mov edx, [tp_px]
+    shr edx, 1
+    mov edi, ebx
+    shr edi, 1
+    add edx, edi
+    and edx, 1
+    add eax, edx
     cmp eax, 15
     jle .ok
     mov eax, 15
@@ -659,6 +795,14 @@ p_bluewool:
     jnz .n
     add eax, 2
 .n:
+    ; 2x2 woven threads
+    mov edx, [tp_px]
+    shr edx, 1
+    mov edi, ebx
+    shr edi, 1
+    add edx, edi
+    and edx, 1
+    add eax, edx
     cmp eax, 15
     jle .ok
     mov eax, 15
@@ -707,6 +851,10 @@ p_books:
     je .shelf
     cmp ebx, 8
     je .shelf
+    cmp ebx, 5
+    je .gold
+    cmp ebx, 10
+    je .gold
     mov eax, [tp_px]
     shr eax, 1
     mov edx, eax
@@ -741,6 +889,9 @@ p_books:
     ret
 .shelf:
     mov eax, 7 * 16 + 3
+    ret
+.gold:
+    mov eax, 12 * 16 + 13           ; gold band on book spines
     ret
 
 p_lava:

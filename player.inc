@@ -134,6 +134,16 @@ handle_input:
     jnz .wl
     mov [hotbar_sel], ecx
 .no_wheel:
+    ; ---- R: use held item ----
+    cmp byte [keys_press + 0x13], 0
+    je .no_use
+    mov byte [keys_press + 0x13], 0
+    movzx eax, byte [hotbar_sel]
+    movzx eax, byte [hotbar + eax]
+    cmp eax, NUM_BLOCKS
+    jb .no_use
+    call use_item
+.no_use:
     ; ---- F: toggle fly ----
     cmp byte [keys_press + 0x21], 0
     je .no_fly
@@ -171,6 +181,11 @@ handle_input:
     mov ecx, [hit_z]
     xor edx, edx
     call set_block
+    mov eax, [hit_x]
+    mov ebx, [hit_y]
+    mov ecx, [hit_z]
+    mov edx, [hit_blk]
+    call spawn_break_particles
     mov eax, [hit_x]
     mov ebx, [hit_y]
     mov ecx, [hit_z]
@@ -805,6 +820,13 @@ pk_axis_setup:
 ; ---------------- place block at hit + normal ----------------
 place_block:
     pushad
+    movzx eax, byte [hotbar_sel]
+    movzx eax, byte [hotbar + eax]
+    cmp eax, NUM_BLOCKS
+    jb .is_block
+    call use_item
+    jmp .done
+.is_block:
     call pick_block
     test eax, eax
     jz .done

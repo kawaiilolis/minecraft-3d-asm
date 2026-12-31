@@ -56,10 +56,12 @@ face_shade32:
 fog_w:
     dd 0, 6554, 13107, 20972, 29491, 38011, 47186, 65536
 
-; block -> tile lookup (ids 0..27; 25..27 = flowing water, same tiles as water)
-block_tile_top: db 0, 3, 2, 0, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 10, 10, 10
-block_tile_side: db 0, 3, 2, 1, 6, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 10, 10, 10
-block_tile_bot: db 0, 3, 2, 2, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 10, 10, 10
+; block/item -> tile lookup (ids 0..31; 25..27 = flowing water, 28..31 = item icons)
+block_tile_top: db 0, 3, 2, 0, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 10, 10, 10, 27, 28, 29, 30
+block_tile_side: db 0, 3, 2, 1, 6, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 10, 10, 10, 27, 28, 29, 30
+block_tile_bot: db 0, 3, 2, 2, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 10, 10, 10, 27, 28, 29, 30
+; block id -> material index (for debris particle colors; 25..27 flow water -> water mat)
+block_mat: db 0, 0, 1, 2, 3, 4, 5, 6, 9, 8, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 6, 6, 6
 
 ; material base RGB (24 materials)
 mat_rgb:
@@ -95,7 +97,12 @@ inv_init:
     db BLK_GRASS, BLK_DIRT, BLK_STONE, BLK_COBBLE, BLK_PLANKS, BLK_WOOD, BLK_LEAVES, BLK_SAND, BLK_BRICK
     db BLK_OBSIDIAN, BLK_GLOW, BLK_ICE, BLK_CLAY, BLK_MOSSY, BLK_RED, BLK_BLUE, BLK_PUMPKIN, BLK_BOOKS
     db BLK_GOLD, BLK_DIAMOND, BLK_SNOW, BLK_LEAVES, BLK_WOOD, BLK_PLANKS, BLK_BEDROCK, BLK_BRICK, BLK_WATER
-    db BLK_STONE, BLK_DIRT, BLK_GRASS, BLK_SAND, BLK_LAVA, 0, 0, 0, 0
+    db ITEM_APPLE, ITEM_SWORD, BLK_GRASS, ITEM_PEARL, ITEM_BOMB, 0, 0, 0, 0
+
+; creative palette cell -> id (blocks 1..24, then usable items 28..31)
+inv_pal_ids:
+    db 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24
+    db ITEM_APPLE, ITEM_SWORD, ITEM_PEARL, ITEM_BOMB
 
 block_names:
     dd s_blk_air
@@ -126,6 +133,51 @@ block_names:
     dd s_blk_water
     dd s_blk_water
     dd s_blk_water
+    dd s_item_apple
+    dd s_item_sword
+    dd s_item_pearl
+    dd s_item_bomb
+
+; ---- item icons: 16x16 ASCII art ('.' = transparent, 1-9/a-f = item_pal index) ----
+item_pal:
+    dd 0x00000000                   ; 0 transparent
+    dd 0x001A1418                   ; 1 dark outline
+    dd 0x00FFFFFF                   ; 2 white shine
+    dd 0x00D82830                   ; 3 apple red
+    dd 0x008E161C                   ; 4 apple shadow red
+    dd 0x00E8D8B0                   ; 5 grip highlight
+    dd 0x002E8B2E                   ; 6 leaf green
+    dd 0x006A3A1C                   ; 7 brown stem / fuse cord
+    dd 0x005AD8E0                   ; 8 diamond cyan
+    dd 0x002A98B8                   ; 9 diamond dark cyan
+    dd 0x006A6A7A                   ; 10 bomb highlight gray
+    dd 0x007A4CC8                   ; 11 pearl purple
+    dd 0x00C8A0F0                   ; 12 pearl light purple
+    dd 0x00383838                   ; 13 bomb dark gray
+    dd 0x00FF9020                   ; 14 fuse orange spark
+    dd 0x00FFE070                   ; 15 fuse yellow spark
+
+item_icons:
+item_icon_apple:
+    db "................",".......77.......","......7766......",".....333366.....","....33233333....","...3322333333...","...3322333333...","..333223333333.."
+    db "..333333333333..","..333333333333..","..333333333333..","..433333333333..","..443333333334..","...4433333334...","....44444444....",".....444444....."
+item_icon_sword:
+    db "..............22",".............282","............2982","...........2892.","..........2892..",".........2892...","........2892....",".......2892....."
+    db "......2892......",".....2892.......","...72892........","..7772..........",".5777...........","5777............",".77.............","................"
+item_icon_pearl:
+    db "................",".....111111.....","...11bbbbbb11...","..1bbccbbbbbb1..",".1bbcccbbbbbbb1.",".1bccbbbbbbbbb1.","1bbbccbbbbbbbbb1","1bbbbbbbbbbbbbb1"
+    db "1bbbbbbbbbbbbbb1","1bbbbbbbbbbbbbb1","1bbbbbbbbbbbbbb1","1bbbbbbbbbbbbbb1",".1bbbbbbbbbbbb1.","..11bbbbbbbb11..","...1111111111...",".....111111....."
+item_icon_bomb:
+    db "................","...........ef...","..........e7e...",".........e77....","........77......",".....11111......","....11addd1.....","...11aaddddd1..."
+    db "..11adddddddd1..","..1addddddddd1..","..1ddddddddddd1.","..1ddddddddddd1.","..1ddddddddddd1.","...1dddddddd1...","....1dddddd1....",".....111111....."
+
+; ---- burst particle color tables (4 colors each) ----
+fx_heal_cols:
+    dd 0x0068FF88, 0x00C8FFB8, 0x00FFFFFF, 0x0030D060
+fx_pearl_cols:
+    dd 0x00A070E8, 0x00D8B8FF, 0x00FFFFFF, 0x00583890
+fx_bomb_cols:
+    dd 0x00FFE89A, 0x00FFA030, 0x00FF5818, 0x00807870
 
 ; CORDIC atan table for 16 iterations, angle units: 65536 = 360 deg
 atan_tab: dd 8192, 4836, 2555, 1297, 651, 326, 163, 81, 41, 20, 10, 5, 3, 1, 1, 0
@@ -152,7 +204,7 @@ s_mode_fly   db "FLY", 0
 s_mode_walk  db "WALK", 0
 s_water      db "SWIM", 0
 s_hint1      db "WASD MOVE  SPACE JUMP  SHIFT SPRINT  F FLY  MOUSE/ARROWS LOOK", 0
-s_hint2      db "LMB/Q ATTACK/BREAK  RMB PLACE  WHEEL/1-9 HOTBAR  E INVENTORY  ESC MENU", 0
+s_hint2      db "LMB/Q ATTACK/BREAK  RMB/R USE/PLACE  WHEEL/1-9 HOTBAR  E INVENTORY  ESC MENU", 0
 s_paused     db "PAUSED", 0
 s_menu0      db "RESUME", 0
 s_menu1      db "NEW WORLD", 0
@@ -161,7 +213,7 @@ s_menu_hint  db "ARROWS / W S  +  ENTER", 0
 menu_strs    dd s_menu0, s_menu1, s_menu2
 s_inv_title  db "INVENTORY", 0
 s_inv_steve  db "STEVE", 0
-s_inv_blocks db "BLOCKS", 0
+s_inv_blocks db "BLOCKS / ITEMS", 0
 s_inv_storage db "STORAGE", 0
 s_inv_hotbar db "HOTBAR", 0
 s_inv_hint   db "LMB PICK / SWAP / SELECT    WHEEL SCROLL BLOCKS    RMB DROP    E / ESC CLOSE", 0
@@ -191,6 +243,10 @@ s_blk_blue   db "BLUE WOOL", 0
 s_blk_pumpkin db "PUMPKIN", 0
 s_blk_books  db "BOOKSHELF", 0
 s_blk_lava   db "LAVA", 0
+s_item_apple db "APPLE +6 HP (R)", 0
+s_item_sword db "DIAMOND SWORD", 0
+s_item_pearl db "ENDER PEARL", 0
+s_item_bomb  db "BOMB", 0
 s_hex        db "0123456789ABCDEF", 0
 
 ; ---- Steve preview sprite (relative to INV_STEVE_X/Y, U=8 px per MC pixel) ----
@@ -253,6 +309,9 @@ mob_col_tab:
     dd 0x00989488   ; 8 skeleton shadow
 mob_aggr_tab:
     dd 0, 0, 0, 1                   ; zombie, pig, creeper, skeleton (hostile)
+; per-type walk speed (16.16 blocks/tick): hostiles are slower than the player
+mob_speed_tab:
+    dd 1000, 1200, 1000, 1050       ; zombie 1.53 b/s, pig 1.83, creeper 1.53, skeleton 1.60
 
 mob_box_tab:
     dd mob_boxes_zombie, mob_boxes_pig, mob_boxes_creeper, mob_boxes_skel

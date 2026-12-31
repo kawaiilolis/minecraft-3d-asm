@@ -79,14 +79,9 @@ clear_sky:
     mov edi, [lfb_base]
     cmp byte [underwater], 0
     jne .under
-    xor ebx, ebx
-.row:
-    mov eax, [sky_grad + ebx*4]
-    mov ecx, RENDER_W
-    rep stosd
-    inc ebx
-    cmp ebx, RENDER_H
-    jl .row
+    mov esi, sky_img                 ; precomputed gradient + cloud image
+    mov ecx, RENDER_W * RENDER_H
+    rep movsd
     ret
 .under:
     mov eax, COL_UNDERWATER

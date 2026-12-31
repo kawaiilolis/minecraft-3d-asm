@@ -71,6 +71,26 @@ MOB_T_SKEL   equ 3
 BLK_WFLOW    equ 25                  ; flowing water ids 25..27 = levels 1..3
 WFLOW_MAX   equ 3
 
+; ---- usable items (ids >= NUM_BLOCKS; never written into the world) ----
+ITEM_APPLE   equ 28                  ; eat: heal +6 hp
+ITEM_SWORD   equ 29                  ; held: melee 9 dmg instead of 4
+ITEM_PEARL   equ 30                  ; throw: teleport 10 blocks forward
+ITEM_BOMB    equ 31                  ; blast: breaks blocks r~2.5, damages mobs
+NUM_ITEMS    equ 32                  ; ids 0..31 (blocks 0..24, flows 25..27, items 28..31)
+PAL_N        equ 28                  ; creative palette: blocks 1..24 + items 28..31
+ITEM_APPLE_HEAL equ 6
+ITEM_SWORD_DMG  equ 9
+ITEM_BOMB_DMG   equ 12
+ITEM_PEARL_DIST equ 10
+
+; ---- block debris particles ----
+PART_N       equ 96
+PART_STRIDE  equ 40
+PART_PER_BREAK equ 18
+PART_GRAV    equ 165
+PART_LIFE_MIN equ 22
+PART_LIFE_VAR equ 32
+
 ; ---- texture tiles ----
 T_GRASS_TOP  equ 0
 T_GRASS_SIDE equ 1
@@ -99,6 +119,10 @@ T_PUMPKIN    equ 23
 T_PUMPKIN_TOP equ 24
 T_BOOKS      equ 25
 T_LAVA       equ 26
+T_APPLE      equ 27                   ; item icon tiles (transparent bg = 0xFF)
+T_SWORD      equ 28
+T_PEARL      equ 29
+T_BOMB       equ 30
 NTILES       equ 32                   ; tile slots in atlas/LUT (power of 2)
 NMATS        equ 25
 NMAT_SHADES  equ 10                   ; compact palette: 24 mats x 10 shades = 240 entries
@@ -170,7 +194,7 @@ INV_GX        equ 410
 INV_PAL_Y     equ 150
 INV_PAL_ROWS  equ 2
 INV_PAL_VIS   equ INV_PAL_ROWS * 9          ; 18
-INV_PAL_MAX   equ (NUM_BLOCKS - 1) - INV_PAL_VIS ; 5
+INV_PAL_MAX   equ PAL_N - INV_PAL_VIS       ; 10
 INV_STO_Y     equ 286
 INV_HOT_Y     equ 470
 INV_STEVE_X   equ 196
@@ -203,12 +227,18 @@ MOB_AGGR    equ 60                  ; unused / padding
 MOB_WALK_INC equ 900               ; phase advance per moved tick
 MOB_SWING_AMP equ 10486              ; 0.125 block leg swing
 PLAYER_HP_MAX equ 20
-PLAYER_IFRAME equ 12                ; hurt immunity ticks
-MOB_SPEED   equ 1500               ; walk speed 16.16 blocks/tick
+PLAYER_IFRAME equ 14                ; hurt immunity ticks
+MOB_SPEED   equ 1500               ; legacy walk speed (per-type table used)
 MOB_GRAV    equ 183
 MOB_MAXFALL equ 11796
 MOB_BOX_SIZE equ 28                ; 7 dwords per box entry
 MOB_DRAW_Z  equ 48 * 65536
+MOB_ATKCD_HOSTILE equ 26           ; ticks between hostile hits (0.26s)
+MOB_DMG_HOSTILE   equ 2            ; hostile melee damage per hit
+MOB_CHASE_H       equ 12 * 65536   ; horizontal chase range
+MOB_CHASE_V       equ 4 * 65536    ; vertical chase range
+MOB_SPAWN_DIST_HOSTILE equ 12      ; min blocks from player at spawn
+MOB_HOP_VY  equ 5600
 
 ; ---- contiguous camera basis vectors (see .bss order) ----
 cam_R       equ cam_rx

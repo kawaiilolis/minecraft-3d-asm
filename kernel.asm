@@ -16,11 +16,14 @@ section .text
 %include "hw.inc"
 %include "gfx.inc"
 %include "textures.inc"
+%include "sky.inc"
 %include "world.inc"
 %include "village.inc"
 %include "player.inc"
 %include "water.inc"
 %include "render.inc"
+%include "particles.inc"
+%include "items.inc"
 %include "mobs.inc"
 %include "hud.inc"
 %include "inventory.inc"
@@ -62,6 +65,7 @@ _start:
     call gen_sin_tab
     call build_base_pal
     call build_sky_grad
+    call build_sky_img
     call build_atlas
     mov eax, COL_FOG_DAY
     call build_fog_pal
@@ -158,6 +162,7 @@ main_loop:
 .ph_loop:
     call physics_tick
     call update_mobs
+    call particles_tick
     call water_tick
     dec dword [ph_cnt]
     jnz .ph_loop
@@ -317,6 +322,7 @@ new_world:
     call generate_world
     call build_faces
     call water_init
+    call part_clear
     call find_spawn
     call reset_inventory
     call spawn_mobs
@@ -642,6 +648,103 @@ df_t:           resd 1
 df_c:           resd 1
 di_i:           resd 1
 di_blk:         resd 1
+; ---- particles ----
+particles:      resb PART_N * PART_STRIDE
+part_head:      resd 1
+part_live:      resd 1
+part_rng:       resd 1
+pb_x:           resd 1
+pb_y:           resd 1
+pb_z:           resd 1
+pb_blk:         resd 1
+pb_r:           resd 1
+pb_g:           resd 1
+pb_b:           resd 1
+pb_cx:          resd 1
+pb_cy:          resd 1
+pb_cz:          resd 1
+pb_i:           resd 1
+pb_cnt:         resd 1
+pb_cols:        resd 1
+pb_ptr:         resd 1
+pb_col:         resd 1
+pb_f:           resd 1
+pt_i:           resd 1
+pt_any:         resd 1
+pt_ptr:         resd 1
+pt_nx:          resd 1
+pt_ny:          resd 1
+pd_i:           resd 1
+pd_ptr:         resd 1
+pd_sx:          resd 1
+pd_sy:          resd 1
+pd_c:           resd 1
+pd_x:           resd 1
+pd_w:           resd 1
+pd_h:           resd 1
+pd_row:         resd 1
+pd_dy:          resd 1
+
+; ---- items ----
+ui_id:          resd 1
+ui_d:           resd 1
+ui_d16:         resd 1
+ui_tx:          resd 1
+ui_tz:          resd 1
+ui_cx:          resd 1
+ui_cy:          resd 1
+ui_cz:          resd 1
+ui_dx:          resd 1
+ui_dy:          resd 1
+ui_dz:          resd 1
+ui_bx:          resd 1
+ui_by:          resd 1
+ui_bz:          resd 1
+ui_i:           resd 1
+ui_mptr:        resd 1
+dii_icon:       resd 1
+dii_x:          resd 1
+dii_y:          resd 1
+dii_s:          resd 1
+dii_x0:         resd 1
+dii_y0:         resd 1
+dii_x1:         resd 1
+dii_y1:         resd 1
+dii_tx:         resd 1
+dii_ty:         resd 1
+dii_cx0:        resd 1
+dii_cx1:        resd 1
+dii_row:        resd 1
+sky_img:        resd RENDER_W * RENDER_H
+sk_i:           resd 1
+sk_j:           resd 1
+sk_v:           resd 1
+sk_x0:          resd 1
+sk_y0:          resd 1
+sk_y:           resd 1
+sk_t:           resd 1
+sk_f:           resd 1
+sk_c0:          resd 1
+sk_c1:          resd 1
+sk_r:           resd 1
+sk_g:           resd 1
+sk_b:           resd 1
+sk_rowcol:      resd 1
+sk_env:         resd 1
+sk_dst:         resd 1
+sk_px:          resd 1
+sk_n1:          resd 1
+sk_pc:          resd 1
+sk_gx:          resd 1
+sk_gy:          resd 1
+sk_fx:          resd 1
+sk_fy:          resd 1
+sk_h00:         resd 1
+sk_h10:         resd 1
+sk_h01:         resd 1
+sk_h11:         resd 1
+sk_topn:        resd 1
+
 ; ---- mobs ----
 mobs:           resb MOB_N * MOB_STRIDE
 mob_rng:        resd 1
@@ -687,6 +790,9 @@ mpr_ptr:        resd 1
 mpr_try:        resd 1
 mpr_x:          resd 1
 mpr_z:          resd 1
+mpr_y:          resd 1
+mpr_hc:         resd 1
+um_spd:         resd 1
 rc_ox:          resd 1
 rc_oy:          resd 1
 rc_oz:          resd 1
@@ -814,6 +920,7 @@ water_off_v:    resd 1
 ; ---- hud ----
 hl_pts:         resb 8 * 12
 hl_idx:         resd 1
+hl_pass:        resd 1
 hl_tmp:         resd 1
 hl_v:           resd 3
 hl_eye:         resd 3
