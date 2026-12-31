@@ -11,6 +11,59 @@ mob_rand:
     mov [mob_rng], eax
     ret
 
+; atan2_16: EAX=dx, ECX=dz (16.16 signed) -> EAX angle (65536=360, 0=+Z, 16384=+X)
+atan2_16:
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    push ebp
+    mov edx, ecx                    ; x = dz
+    mov dword [at2_z], 0
+    test edx, edx
+    jns .xpos
+    neg edx                         ; x < 0: rotate 180 deg so CORDIC vectoring converges
+    neg eax
+    mov dword [at2_z], 32768
+.xpos:
+    mov [at2_y], eax
+    mov [at2_x], edx
+    xor ecx, ecx
+.lp:
+    mov esi, [at2_x]
+    mov edi, [at2_y]
+    mov eax, edi
+    sar eax, cl
+    mov edx, esi
+    sar edx, cl
+    test edi, edi
+    js .neg
+    add esi, eax
+    sub edi, edx
+    mov eax, [atan_tab + ecx*4]
+    add [at2_z], eax
+    jmp .st
+.neg:
+    sub esi, eax
+    add edi, edx
+    mov eax, [atan_tab + ecx*4]
+    sub [at2_z], eax
+.st:
+    mov [at2_x], esi
+    mov [at2_y], edi
+    inc ecx
+    cmp ecx, 16
+    jl .lp
+    mov eax, [at2_z]
+    pop ebp
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    ret
+
 ; ---------------- place one mob at a random spot near the player ----------------
 ; EDI = mob pointer. Keeps MOB_TYPE, resets the rest. Clobbers all.
 mob_place_random:
@@ -25,13 +78,21 @@ mob_place_random:
     shr ebx, 5
     and ebx, 31
     sub ebx, 16                     ; dz blocks -16..15
+    ; minimum distance: 4 blocks normally, 9 for hostiles
+    mov esi, 4                      ; (iabs clobbers EDX, so keep min distance in ESI)
+    mov eax, [mpr_ptr]
+    mov eax, [eax + MOB_TYPE]
+    cmp dword [mob_aggr_tab + eax*4], 0
+    je .mind_ok
+    mov esi, 9
+.mind_ok:
     mov eax, ecx
     iabs eax
-    cmp eax, 4
+    cmp eax, esi
     jge .dist_ok
     mov eax, ebx
     iabs eax
-    cmp eax, 4
+    cmp eax, esi
     jl .next
 .dist_ok:
     ; x block
@@ -74,6 +135,8 @@ mob_place_random:
 .found:
     cmp al, BLK_WATER
     je .next
+    cmp al, BLK_WFLOW
+    jae .next
     cmp al, BLK_LEAVES
     je .next
     cmp ebx, SEA_Y + 1
@@ -94,6 +157,9 @@ mob_place_random:
     mov dword [edi + MOB_HURT], 0
     mov dword [edi + MOB_KVX], 0
     mov dword [edi + MOB_KVZ], 0
+    mov dword [edi + MOB_WALK], 0
+    mov dword [edi + MOB_ANIM], 0
+    mov dword [edi + MOB_ATKCD], 0
     lea eax, [ebx + 1]
     shl eax, 16
     mov [edi + MOB_MY], eax
@@ -139,6 +205,9 @@ mob_place_random:
     mov dword [edi + MOB_HURT], 0
     mov dword [edi + MOB_KVX], 0
     mov dword [edi + MOB_KVZ], 0
+    mov dword [edi + MOB_WALK], 0
+    mov dword [edi + MOB_ANIM], 0
+    mov dword [edi + MOB_ATKCD], 0
     mov dword [edi + MOB_YAW], 0
     mov dword [edi + MOB_TIMER], 120
     ret
@@ -159,7 +228,7 @@ spawn_mobs:
     mov edi, eax
     mov eax, [um_i]
     xor edx, edx
-    mov ecx, 3
+    mov ecx, 4
     div ecx
     mov [edi + MOB_TYPE], edx
     call mob_place_random
@@ -191,6 +260,10 @@ update_mobs:
     je .no_hurt
     dec dword [eax + MOB_HURT]
 .no_hurt:
+    cmp dword [eax + MOB_ATKCD], 0
+    je .no_atkcd
+    dec dword [eax + MOB_ATKCD]
+.no_atkcd:
     ; ---- knockback X ----
     mov ecx, [eax + MOB_KVX]
     test ecx, ecx
@@ -241,6 +314,61 @@ update_mobs:
     imul ecx, ecx, 3
     sar ecx, 2
     mov [eax + MOB_KVZ], ecx
+    ; ---- hostile chase (zombie / skeleton) ----
+    mov ecx, [um_ptr]
+    mov edx, [ecx + MOB_TYPE]
+    cmp dword [mob_aggr_tab + edx*4], 0
+    je .wander
+    mov eax, [player_x]
+    sub eax, [ecx + MOB_MX]
+    mov [um_dx], eax
+    mov ebx, [player_z]
+    sub ebx, [ecx + MOB_MZ]
+    mov [um_dz], ebx
+    mov edx, eax
+    iabs edx
+    cmp edx, 14 * 65536
+    jg .wander
+    mov edx, ebx
+    iabs edx
+    cmp edx, 14 * 65536
+    jg .wander
+    mov edx, [player_y]
+    sub edx, [ecx + MOB_MY]
+    iabs edx
+    cmp edx, 8 * 65536
+    jg .wander
+    ; in range: face player
+    mov eax, [um_dx]
+    mov ecx, [um_dz]
+    call atan2_16
+    mov ecx, [um_ptr]
+    mov [ecx + MOB_YAW], eax
+    mov dword [ecx + MOB_TIMER], 4
+    ; melee attack if close on both axes and vertically
+    mov eax, [um_dx]
+    iabs eax
+    cmp eax, 1 * 65536 + 26214
+    jg .chase_move
+    mov eax, [um_dz]
+    iabs eax
+    cmp eax, 1 * 65536 + 26214
+    jg .chase_move
+    mov edx, [player_y]
+    sub edx, [ecx + MOB_MY]
+    iabs edx
+    cmp edx, 98304
+    jg .chase_move
+    cmp dword [ecx + MOB_ATKCD], 0
+    jne .chase_move
+    mov eax, 2
+    call hurt_player
+    mov ecx, [um_ptr]
+    mov dword [ecx + MOB_ATKCD], 18
+.chase_move:
+    jmp .ai_move
+.wander:
+    mov eax, [um_ptr]
     ; ---- wander timer ----
     dec dword [eax + MOB_TIMER]
     jg .ai_move
@@ -280,11 +408,15 @@ update_mobs:
     mov ecx, [um_ny]
     call get_block
     cmp al, BLK_WATER
-    jne .ai_move
+    je .avoid_w
+    cmp al, BLK_WFLOW
+    jb .ai_move
+.avoid_w:
     mov ecx, [um_ptr]
     mov dword [ecx + MOB_TIMER], 1
     jmp .next
 .ai_move:
+    mov dword [um_moved], 0
     mov ecx, [um_ptr]
     mov eax, [ecx + MOB_YAW]
     call sin16
@@ -310,10 +442,15 @@ update_mobs:
     test eax, eax
     jz .mx_ok
     mov dword [ecx + MOB_TIMER], 1
+    ; hop over 1-block obstacles
+    cmp dword [ecx + MOB_VY], 0
+    jne .mx_done
+    mov dword [ecx + MOB_VY], 5600
     jmp .mx_done
 .mx_ok:
     mov eax, [um_nx]
     mov [ecx + MOB_MX], eax
+    mov dword [um_moved], 1
 .mx_done:
     ; ---- move Z ----
     mov eax, [um_vz]
@@ -330,11 +467,38 @@ update_mobs:
     test eax, eax
     jz .mz_ok
     mov dword [ecx + MOB_TIMER], 1
+    cmp dword [ecx + MOB_VY], 0
+    jne .mz_done
+    mov dword [ecx + MOB_VY], 5600
     jmp .mz_done
 .mz_ok:
     mov eax, [um_ny]
     mov [ecx + MOB_MZ], eax
+    mov dword [um_moved], 1
 .mz_done:
+    ; ---- walk cycle / leg swing blend ----
+    mov ecx, [um_ptr]
+    cmp dword [um_moved], 0
+    je .anim_dec
+    mov eax, [ecx + MOB_WALK]
+    add eax, MOB_WALK_INC
+    mov [ecx + MOB_WALK], eax
+    mov edx, [ecx + MOB_ANIM]
+    add edx, 64
+    cmp edx, 256
+    jle .anim_up
+    mov edx, 256
+.anim_up:
+    mov [ecx + MOB_ANIM], edx
+    jmp .anim_done
+.anim_dec:
+    mov edx, [ecx + MOB_ANIM]
+    sub edx, 48
+    jns .anim_dn
+    xor edx, edx
+.anim_dn:
+    mov [ecx + MOB_ANIM], edx
+.anim_done:
     ; ---- gravity ----
     mov ecx, [um_ptr]
     mov eax, [ecx + MOB_VY]
@@ -757,9 +921,48 @@ render_mobs:
     mov ecx, [esi+20]
     add ecx, ebx
     mov [rm_z1], ecx
-    mov ecx, [esi+24]
+    ; color index (low byte) + swing group flags (0x100 / 0x200)
+    mov edx, [esi+24]
+    mov ecx, edx
+    and ecx, 0xFF
     mov ecx, [mob_col_tab + ecx*4]
     mov [rm_col], ecx
+    mov dword [rm_sw], 0
+    and edx, 0x300
+    jz .sw_grp_done
+    shr edx, 8
+    mov [rm_sw], edx
+    ; swing offset along facing direction: d = sin(phase)*AMP*anim/256
+    mov eax, [rm_mob]
+    mov eax, [eax + MOB_WALK]
+    cmp dword [rm_sw], 2
+    jne .sw_ph
+    add eax, 32768
+.sw_ph:
+    call sin16
+    imul eax, eax, MOB_SWING_AMP
+    sar eax, 16
+    mov ecx, [rm_mob]
+    imul eax, [ecx + MOB_ANIM]
+    sar eax, 8
+    mov [rm_swd], eax
+    mov eax, [ecx + MOB_YAW]
+    call sin16
+    imul eax, [rm_swd]              ; Q16.16 x Q16.16 (<= 0.125 block) fits 32 bits
+    sar eax, 16
+    mov [rm_swx], eax
+    mov eax, [ecx + MOB_YAW]
+    call cos16
+    imul eax, [rm_swd]
+    sar eax, 16
+    mov [rm_swz], eax
+    mov eax, [rm_swx]
+    add [rm_x0], eax
+    add [rm_x1], eax
+    mov eax, [rm_swz]
+    add [rm_z0], eax
+    add [rm_z1], eax
+.sw_grp_done:
     mov dword [rm_dir], 0
 .dir_loop:
     ; axis-aligned face backface cull against eye
@@ -949,3 +1152,4 @@ render_mobs:
 .done:
     popad
     ret
+

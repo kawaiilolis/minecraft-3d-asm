@@ -198,6 +198,13 @@ generate_world:
     or eax, 1
     mov [seed], eax
 
+    call init_sm_tab
+    call init_cave_lat
+    mov dword [vil_x0], 1           ; mark: no village yet
+    mov dword [vil_x1], 0
+    mov dword [vil_z0], 1
+    mov dword [vil_z1], 0
+
     mov dword [gw_z], 0
 .z:
     mov dword [gw_x], 0
@@ -209,6 +216,9 @@ generate_world:
     inc dword [gw_z]
     cmp dword [gw_z], WORLD_Z
     jl .z
+
+    ; village pass (flatten + build), then trees
+    call gen_village
 
     ; trees pass
     mov dword [gw_z], 0
@@ -365,10 +375,23 @@ gen_column:
     inc ebx
     cmp ebx, WORLD_Y
     jl .fill
+    call gen_caves
     ret
 
 ; try to place a tree at column [gw_x],[gw_z]
 gen_tree:
+    ; skip village area
+    mov eax, [gw_x]
+    cmp eax, [vil_x0]
+    jl .not_vil
+    cmp eax, [vil_x1]
+    jg .not_vil
+    mov eax, [gw_z]
+    cmp eax, [vil_z0]
+    jl .not_vil
+    cmp eax, [vil_z1]
+    jle .no
+.not_vil:
     ; only on grass, height in 21..31, hash % 37 == 0
     mov eax, [gw_x]
     mov ecx, [gw_z]
@@ -542,6 +565,17 @@ spawn_try_col:
     pushad
     mov [sp_tx], eax
     mov [sp_colz], ecx
+    ; never spawn inside the village
+    cmp eax, [vil_x0]
+    jl .not_vil_sp
+    cmp eax, [vil_x1]
+    jg .not_vil_sp
+    mov edx, ecx
+    cmp edx, [vil_z0]
+    jl .not_vil_sp
+    cmp edx, [vil_z1]
+    jle .fail
+.not_vil_sp:
     ; base = world + (z*WORLD_X + x)*WORLD_Y
     mov esi, ecx
     shl esi, WORLD_XS
@@ -722,14 +756,14 @@ find_spawn:
     ret
 
 ; =====================================================================
-;  build_faces: scan world, emit visible block faces chunk-contiguously
+;  face emit macros (used by build_faces_chunk below)
 ; =====================================================================
 
 ; emit face for current block: ECX=blk, EBX=y, [gw_xc], [gw_zc]
 ; %1=dir, %2=tile table
 %macro EMIT_FACE 2
     mov eax, [face_count]
-    cmp eax, MAX_FACES
+    cmp eax, [gw_fend]
     jge %%full
     mov edi, eax
     shl edi, 3
@@ -747,14 +781,20 @@ find_spawn:
 %%full:
 %endmacro
 
-; EDI = neighbor block. Solid: visible vs air/water; water: visible vs air only.
+; EDI = neighbor block. Solid/lava: visible vs air or water-like;
+; water-like (7, 25..27): visible vs air only.
 %macro FACE_CHK 2
     test edi, edi
     jz %%emit
     cmp ecx, BLK_WATER
     je %%skip
+    cmp ecx, BLK_WFLOW
+    jae %%skip
     cmp edi, BLK_WATER
-    jne %%skip
+    je %%emit
+    cmp edi, BLK_WFLOW
+    jae %%emit
+    jmp %%skip
 %%emit:
     EMIT_FACE %1, %2
 %%skip:
@@ -826,40 +866,123 @@ find_spawn:
     FACE_CHK DIR_NY, block_tile_bot
 %endmacro
 
-build_faces:
+; ---------------- dirty chunk tracking ----------------
+; neighbor offsets for mark_dirty_block: center + 6 face neighbors (dx,dy,dz)
+nbr_off:
+    db 0, 0, 0,  1, 0, 0,  -1, 0, 0,  0, 1, 0,  0, -1, 0,  0, 0, 1,  0, 0, -1
+
+; mark_dirty_block: EAX=x, EBX=y, ECX=z -> flag chunks of cell + 6 neighbors
+mark_dirty_block:
     pushad
-    mov dword [face_count], 0
-    mov dword [gw_cz], 0
-.cz:
-    mov dword [gw_cx], 0
-.cx:
-    mov dword [gw_cyc], 0
-.cyc:
-    ; chunk index ci = (cz*NCX + cx)*NCY + cyc
-    mov eax, [gw_cz]
-    imul eax, eax, NCX
-    add eax, [gw_cx]
-    imul eax, eax, NCY
-    add eax, [gw_cyc]
+    mov [mdb_x], eax
+    mov [mdb_y], ebx
+    mov [mdb_z], ecx
+    xor ebp, ebp
+.mdb_lp:
+    cmp ebp, 7
+    jge .mdb_done
+    mov esi, ebp
+    imul esi, esi, 3
+    movsx eax, byte [nbr_off + esi]
+    add eax, [mdb_x]
+    test eax, eax
+    js .mdb_next
+    cmp eax, WORLD_X
+    jge .mdb_next
+    movsx ebx, byte [nbr_off + esi + 1]
+    add ebx, [mdb_y]
+    test ebx, ebx
+    js .mdb_next
+    cmp ebx, WORLD_Y
+    jge .mdb_next
+    movsx ecx, byte [nbr_off + esi + 2]
+    add ecx, [mdb_z]
+    test ecx, ecx
+    js .mdb_next
+    cmp ecx, WORLD_Z
+    jge .mdb_next
+    ; ci = (cz<<7) | (cx<<2) | cyc
+    shr eax, 3
+    shr ebx, 4
+    shr ecx, 3
+    shl ecx, 7
+    shl eax, 2
+    or ecx, eax
+    or ecx, ebx
+    mov byte [dirty_chk + ecx], 1
+.mdb_next:
+    inc ebp
+    jmp .mdb_lp
+.mdb_done:
+    popad
+    ret
+
+; rebuild_dirty_step: EAX = max chunks to rebuild -> rebuilds flagged chunks
+rebuild_dirty_step:
+    pushad
+    mov [rd_left], eax
+    mov dword [rd_i], 0
+.rd_lp:
+    cmp dword [rd_left], 0
+    jle .rd_done
+    mov ecx, [rd_i]
+    cmp ecx, NCHUNKS
+    jge .rd_done
+    cmp byte [dirty_chk + ecx], 0
+    je .rd_next
+    mov byte [dirty_chk + ecx], 0
+    mov eax, ecx
+    call build_faces_chunk
+    dec dword [rd_left]
+.rd_next:
+    inc dword [rd_i]
+    jmp .rd_lp
+.rd_done:
+    popad
+    ret
+
+rebuild_dirty_all:
+    mov eax, NCHUNKS
+    jmp rebuild_dirty_step
+
+; ---------------- build one chunk (EAX = chunk index 0..NCHUNKS-1) ----------------
+build_faces_chunk:
+    pushad
     mov [gw_ci], eax
-    mov ecx, [face_count]
-    mov [chunk_start + eax*4], ecx
+    mov edi, eax
+    ; decode ci = (cz<<7) | (cx<<2) | cyc
+    mov ecx, eax
+    and ecx, NCY - 1
+    mov [gw_cyc], ecx
+    mov ecx, eax
+    shr ecx, 2
+    and ecx, NCX - 1
+    mov [gw_cx], ecx
+    shr eax, 7
+    mov [gw_cz], eax
     ; chunk center world coords (16.16)
-    mov edx, [gw_cx]
-    imul edx, edx, CHUNK_X
-    add edx, CHUNK_X / 2
-    shl edx, 16
-    mov [chunk_wx + eax*4], edx
-    mov edx, [gw_cyc]
-    imul edx, edx, CHUNK_Y
-    add edx, CHUNK_Y / 2
-    shl edx, 16
-    mov [chunk_wy + eax*4], edx
-    mov edx, [gw_cz]
-    imul edx, edx, CHUNK_Z
-    add edx, CHUNK_Z / 2
-    shl edx, 16
-    mov [chunk_wz + eax*4], edx
+    mov eax, ecx
+    imul eax, eax, CHUNK_X
+    add eax, CHUNK_X / 2
+    shl eax, 16
+    mov [chunk_wx + edi*4], eax
+    mov eax, [gw_cyc]
+    imul eax, eax, CHUNK_Y
+    add eax, CHUNK_Y / 2
+    shl eax, 16
+    mov [chunk_wy + edi*4], eax
+    mov eax, [gw_cz]
+    imul eax, eax, CHUNK_Z
+    add eax, CHUNK_Z / 2
+    shl eax, 16
+    mov [chunk_wz + edi*4], eax
+    ; fixed face slot for this chunk
+    mov eax, edi
+    imul eax, eax, CHUNK_FACES
+    mov [chunk_start + edi*4], eax
+    mov [face_count], eax
+    add eax, CHUNK_FACES
+    mov [gw_fend], eax
     ; chunk base coords
     mov eax, [gw_cz]
     imul eax, eax, CHUNK_Z
@@ -910,19 +1033,35 @@ build_faces:
     inc dword [gw_z]
     cmp dword [gw_z], CHUNK_Z
     jl .z
-    ; record chunk face count
+    ; record chunk face count and maintain global visible face total
     mov eax, [gw_ci]
     mov ecx, [face_count]
     sub ecx, [chunk_start + eax*4]
+    mov edx, [chunk_cnt + eax*4]
+    sub [faces_vis], edx
+    add [faces_vis], ecx
     mov [chunk_cnt + eax*4], ecx
-    inc dword [gw_cyc]
-    cmp dword [gw_cyc], NCY
-    jl .cyc
-    inc dword [gw_cx]
-    cmp dword [gw_cx], NCX
-    jl .cx
-    inc dword [gw_cz]
-    cmp dword [gw_cz], NCZ
-    jl .cz
+    popad
+    ret
+
+; ---------------- full rebuild of all chunks ----------------
+build_faces:
+    pushad
+    mov edi, dirty_chk
+    xor eax, eax
+    mov ecx, NCHUNKS
+    rep stosb
+    ; recompute global face total from scratch
+    mov dword [faces_vis], 0
+    mov edi, chunk_cnt
+    mov ecx, NCHUNKS
+    rep stosd
+    mov dword [gw_ci], 0
+.fb:
+    mov eax, [gw_ci]
+    call build_faces_chunk
+    inc dword [gw_ci]
+    cmp dword [gw_ci], NCHUNKS
+    jl .fb
     popad
     ret

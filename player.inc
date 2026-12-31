@@ -171,7 +171,12 @@ handle_input:
     mov ecx, [hit_z]
     xor edx, edx
     call set_block
-    call build_faces
+    mov eax, [hit_x]
+    mov ebx, [hit_y]
+    mov ecx, [hit_z]
+    call mark_dirty_block
+    call water_wake
+    call rebuild_dirty_all
 .no_break:
     ; ---- place: mouse right only ----
     cmp byte [mouse_rpress], 0
@@ -255,6 +260,8 @@ collides:
     jz .next_x
     cmp eax, BLK_WATER
     je .next_x
+    cmp eax, BLK_WFLOW
+    jae .next_x
     jmp .hit
 .next_x:
     inc esi
@@ -282,6 +289,15 @@ collides:
 ; ---------------- one physics tick (10 ms) ----------------
 physics_tick:
     pushad
+    ; ---- hurt flash / damage immunity timers ----
+    cmp dword [player_hurt], 0
+    je .no_hurt_t
+    dec dword [player_hurt]
+.no_hurt_t:
+    cmp dword [player_iframe], 0
+    je .no_iframe
+    dec dword [player_iframe]
+.no_iframe:
     ; ---- horizontal velocity target ----
     mov dword [pl_vx], 0
     mov dword [pl_vz], 0
@@ -348,8 +364,30 @@ physics_tick:
     mov ecx, [player_z]
     sar ecx, 16
     call get_block
+    xor edx, edx
     cmp al, BLK_WATER
-    sete byte [in_water]
+    je .feet_wet
+    cmp al, BLK_WFLOW
+    jb .feet_dry
+.feet_wet:
+    mov edx, 1
+.feet_dry:
+    mov [in_water], dl
+
+    ; ---- lava contact damage ----
+    mov eax, [player_x]
+    sar eax, 16
+    mov ebx, [player_y]
+    add ebx, 0x03333
+    sar ebx, 16
+    mov ecx, [player_z]
+    sar ecx, 16
+    call get_block
+    cmp al, BLK_LAVA
+    jne .no_lava
+    mov eax, 3
+    call hurt_player
+.no_lava:
 
     ; ---- vertical velocity ----
     cmp byte [fly_mode], 0
@@ -391,7 +429,10 @@ physics_tick:
     call get_block
     mov dword [player_vy], 7200     ; surface launch: apex ~2.1 blocks
     cmp al, BLK_WATER
-    jne .vert_done
+    je .swim_sub
+    cmp al, BLK_WFLOW
+    jb .vert_done
+.swim_sub:
     mov dword [player_vy], 2600     ; submerged swim up (~4 blocks/s)
     jmp .vert_done
 .air_phys:
@@ -667,6 +708,8 @@ pick_block:
     jz .next
     cmp eax, BLK_WATER
     je .next
+    cmp eax, BLK_WFLOW
+    jae .next
     ; hit! (eax = block)
     mov edi, eax
     mov eax, [pk_cx]
@@ -818,7 +861,11 @@ place_block:
     jz .free
     cmp al, BLK_WATER
     je .free
+    cmp al, BLK_WFLOW
+    jae .free_nocheck
     jmp .done
+.free_nocheck:
+    jmp .free
 .free:
     ; AABB overlap test with player: block [tx,tx+1] etc vs player box
     ; px + 0.3 > tx && px - 0.3 < tx+1 && pz + 0.3 > tz && pz - 0.3 < tz+1
@@ -868,7 +915,36 @@ place_block:
     movzx edx, byte [hotbar_sel]
     movzx edx, byte [hotbar + edx]
     call set_block
-    call build_faces
+    mov eax, [pl_tx]
+    mov ebx, [pl_ty]
+    mov ecx, [pl_tz]
+    call mark_dirty_block
+    call water_wake
+    call rebuild_dirty_all
+    ; placing water? wake finished above; hit-created flow is driven by queue
+.done:
+    popad
+    ret
+
+; ---------------- hurt player: EAX = damage ----------------
+; Honors brief damage immunity; respawns at spawn when HP hits 0.
+hurt_player:
+    pushad
+    cmp dword [player_iframe], 0
+    jg .done
+    mov ecx, eax
+    sub [player_hp], ecx
+    mov dword [player_hurt], 22
+    mov dword [player_iframe], PLAYER_IFRAME
+    cmp dword [player_hp], 0
+    jg .done
+    call find_spawn
+    mov dword [player_hp], PLAYER_HP_MAX
+    mov dword [player_vy], 0
+    mov dword [player_hurt], 40
+    mov dword [player_iframe], 50
+    mov byte [on_ground], 0
+    mov byte [in_water], 0
 .done:
     popad
     ret

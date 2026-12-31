@@ -56,10 +56,10 @@ face_shade32:
 fog_w:
     dd 0, 6554, 13107, 20972, 29491, 38011, 47186, 65536
 
-; block -> tile lookup (ids 0..23)
-block_tile_top: db 0, 3, 2, 0, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25
-block_tile_side: db 0, 3, 2, 1, 6, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25
-block_tile_bot: db 0, 3, 2, 2, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25
+; block -> tile lookup (ids 0..27; 25..27 = flowing water, same tiles as water)
+block_tile_top: db 0, 3, 2, 0, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 10, 10, 10
+block_tile_side: db 0, 3, 2, 1, 6, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 10, 10, 10
+block_tile_bot: db 0, 3, 2, 2, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 10, 10, 10
 
 ; material base RGB (24 materials)
 mat_rgb:
@@ -87,6 +87,7 @@ mat_rgb:
     db 226,136, 44   ; 21 pumpkin
     db 120, 82, 46   ; 22 dark wood
     db 235,232,222   ; 23 paper
+    db 255, 96, 16   ; 24 lava
 
 ; default hotbar (9 block ids) and full inventory (9 hotbar + 27 storage)
 hotbar_init: db BLK_GRASS, BLK_DIRT, BLK_STONE, BLK_COBBLE, BLK_PLANKS, BLK_WOOD, BLK_LEAVES, BLK_SAND, BLK_BRICK
@@ -94,7 +95,7 @@ inv_init:
     db BLK_GRASS, BLK_DIRT, BLK_STONE, BLK_COBBLE, BLK_PLANKS, BLK_WOOD, BLK_LEAVES, BLK_SAND, BLK_BRICK
     db BLK_OBSIDIAN, BLK_GLOW, BLK_ICE, BLK_CLAY, BLK_MOSSY, BLK_RED, BLK_BLUE, BLK_PUMPKIN, BLK_BOOKS
     db BLK_GOLD, BLK_DIAMOND, BLK_SNOW, BLK_LEAVES, BLK_WOOD, BLK_PLANKS, BLK_BEDROCK, BLK_BRICK, BLK_WATER
-    db BLK_STONE, BLK_DIRT, BLK_GRASS, BLK_SAND, BLK_COBBLE, 0, 0, 0, 0
+    db BLK_STONE, BLK_DIRT, BLK_GRASS, BLK_SAND, BLK_LAVA, 0, 0, 0, 0
 
 block_names:
     dd s_blk_air
@@ -121,6 +122,10 @@ block_names:
     dd s_blk_blue
     dd s_blk_pumpkin
     dd s_blk_books
+    dd s_blk_lava
+    dd s_blk_water
+    dd s_blk_water
+    dd s_blk_water
 
 ; CORDIC atan table for 16 iterations, angle units: 65536 = 360 deg
 atan_tab: dd 8192, 4836, 2555, 1297, 651, 326, 163, 81, 41, 20, 10, 5, 3, 1, 1, 0
@@ -185,6 +190,7 @@ s_blk_red    db "RED WOOL", 0
 s_blk_blue   db "BLUE WOOL", 0
 s_blk_pumpkin db "PUMPKIN", 0
 s_blk_books  db "BOOKSHELF", 0
+s_blk_lava   db "LAVA", 0
 s_hex        db "0123456789ABCDEF", 0
 
 ; ---- Steve preview sprite (relative to INV_STEVE_X/Y, U=8 px per MC pixel) ----
@@ -243,42 +249,55 @@ mob_col_tab:
     dd 0x00C46C78   ; 4 pig dark
     dd 0x005CC450   ; 5 creeper green
     dd 0x003C963A   ; 6 creeper dark
+    dd 0x00DCD8CC   ; 7 skeleton bone
+    dd 0x00989488   ; 8 skeleton shadow
+mob_aggr_tab:
+    dd 0, 0, 0, 1                   ; zombie, pig, creeper, skeleton (hostile)
 
 mob_box_tab:
-    dd mob_boxes_zombie, mob_boxes_pig, mob_boxes_creeper
+    dd mob_boxes_zombie, mob_boxes_pig, mob_boxes_creeper, mob_boxes_skel
 
-; box entry: x0,y0,z0,x1,y1,z1 (16.16 offset from mob pos), color index
+; box entry: x0,y0,z0,x1,y1,z1 (16.16 offset from mob pos), color index (+flags)
+; flags: 0x100 = swing group A (+sin phase), 0x200 = group B (-sin phase)
 mob_boxes_zombie:
     dd 6
-    dd -16384,     0, -8192,  -1024, 49152,  8192, 2   ; leg L
-    dd   1024,     0, -8192,  16384, 49152,  8192, 2   ; leg R
-    dd -16384, 49152, -8192,  16384, 88474,  8192, 1   ; body
-    dd -27525, 49152, -6554, -16384, 88474,  6554, 0   ; arm L
-    dd  16384, 49152, -6554,  27525, 88474,  6554, 0   ; arm R
-    dd -16384, 88474,-16384,  16384,121242, 16384, 0   ; head
+    dd -16384,     0, -8192,  -1024, 49152,  8192, 2 + 0x100  ; leg L
+    dd   1024,     0, -8192,  16384, 49152,  8192, 2 + 0x200  ; leg R
+    dd -16384, 49152, -8192,  16384, 88474,  8192, 1          ; body
+    dd -27525, 49152, -6554, -16384, 88474,  6554, 0 + 0x200  ; arm L
+    dd  16384, 49152, -6554,  27525, 88474,  6554, 0 + 0x100  ; arm R
+    dd -16384, 88474,-16384,  16384,121242, 16384, 0          ; head
 mob_boxes_pig:
     dd 7
-    dd -22938, 19661,-29491,  22938, 52429, 29491, 3   ; body
-    dd -16384, 22938, 29491,  16384, 52429, 49152, 3   ; head
-    dd  -8192, 29491, 49152,   8192, 42598, 55706, 4   ; snout
-    dd -19661,     0,-19661,  -8192, 19661,-8192, 4   ; legs 4
-    dd   8192,     0,-19661,  19661, 19661,-8192, 4
-    dd -19661,     0,  8192,  -8192, 19661, 19661, 4
-    dd   8192,     0,  8192,  19661, 19661, 19661, 4
+    dd -22938, 19661,-29491,  22938, 52429, 29491, 3          ; body
+    dd -16384, 22938, 29491,  16384, 52429, 49152, 3          ; head
+    dd  -8192, 29491, 49152,   8192, 42598, 55706, 4          ; snout
+    dd -19661,     0,  8192,  -8192, 19661, 19661, 4 + 0x100  ; leg FL
+    dd   8192,     0,  8192,  19661, 19661, 19661, 4 + 0x200  ; leg FR
+    dd -19661,     0,-19661,  -8192, 19661,-8192, 4 + 0x200   ; leg BL
+    dd   8192,     0,-19661,  19661, 19661,-8192, 4 + 0x100   ; leg BR
 mob_boxes_creeper:
     dd 6
-    dd -13107, 26214,-13107,  13107, 78643, 13107, 5   ; body
-    dd -13107, 78643,-13107,  13107,111411, 13107, 5   ; head
-    dd -13107,     0,-13107,  -3277, 26214, -3277, 6   ; leg 1
-    dd   3277,     0,-13107,  13107, 26214, -3277, 6
-    dd -13107,     0,  3277,  -3277, 26214, 13107, 6
-    dd   3277,     0,  3277,  13107, 26214, 13107, 6
+    dd -13107, 26214,-13107,  13107, 78643, 13107, 5          ; body
+    dd -13107, 78643,-13107,  13107,111411, 13107, 5          ; head
+    dd -13107,     0,-13107,  -3277, 26214, -3277, 6 + 0x100  ; leg 1
+    dd   3277,     0,-13107,  13107, 26214, -3277, 6 + 0x200  ; leg 2
+    dd -13107,     0,  3277,  -3277, 26214, 13107, 6 + 0x200  ; leg 3
+    dd   3277,     0,  3277,  13107, 26214, 13107, 6 + 0x100  ; leg 4
+mob_boxes_skel:
+    dd 6
+    dd -12288,     0, -6144,  -2048, 45056,  6144, 8 + 0x100  ; leg L
+    dd   2048,     0, -6144,  12288, 45056,  6144, 8 + 0x200  ; leg R
+    dd -11264, 45056, -6144,  11264, 86016,  6144, 7          ; body
+    dd -19456, 49152, -5120, -11264, 86016,  5120, 7 + 0x200  ; arm L
+    dd  11264, 49152, -5120,  19456, 86016,  5120, 7 + 0x100  ; arm R
+    dd -12288, 86016,-10240,  12288,114688, 10240, 7          ; head
 mob_height_tab:
-    dd 121242, 55706, 111411          ; top of zombie / pig / creeper (16.16)
+    dd 121242, 55706, 111411, 114688  ; top of zombie / pig / creeper / skel (16.16)
 mob_hx_tab:
-    dd 27525, 22938, 13107            ; half-width X (16.16)
+    dd 27525, 22938, 13107, 19456     ; half-width X (16.16)
 mob_hz_tab:
-    dd 16384, 55706, 13107            ; half-depth Z (16.16)
+    dd 16384, 55706, 13107, 10240     ; half-depth Z (16.16)
 
 msg_boot     db "[MC] boot", 10, 0
 msg_video    db "[MC] video ok", 10, 0

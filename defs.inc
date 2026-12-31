@@ -61,7 +61,15 @@ BLK_RED      equ 20
 BLK_BLUE     equ 21
 BLK_PUMPKIN  equ 22
 BLK_BOOKS    equ 23
-NUM_BLOCKS  equ 24
+BLK_LAVA     equ 24
+NUM_BLOCKS  equ 25
+; mob types
+MOB_T_ZOMBIE equ 0
+MOB_T_PIG    equ 1
+MOB_T_CREEPER equ 2
+MOB_T_SKEL   equ 3
+BLK_WFLOW    equ 25                  ; flowing water ids 25..27 = levels 1..3
+WFLOW_MAX   equ 3
 
 ; ---- texture tiles ----
 T_GRASS_TOP  equ 0
@@ -90,8 +98,9 @@ T_BLUE       equ 22
 T_PUMPKIN    equ 23
 T_PUMPKIN_TOP equ 24
 T_BOOKS      equ 25
+T_LAVA       equ 26
 NTILES       equ 32                   ; tile slots in atlas/LUT (power of 2)
-NMATS        equ 24
+NMATS        equ 25
 NMAT_SHADES  equ 10                   ; compact palette: 24 mats x 10 shades = 240 entries
 
 ; ---- palette materials ----
@@ -119,6 +128,7 @@ MAT_BLUE    equ 20
 MAT_PUMPKIN equ 21
 MAT_DARKWOOD equ 22
 MAT_PAPER   equ 23
+MAT_LAVA    equ 24
 
 ; ---- face structure (8 bytes) ----
 FACE_SIZE   equ 8
@@ -128,7 +138,8 @@ F_Z         equ 2
 F_BLK       equ 3
 F_DIR       equ 4
 F_TILE      equ 5
-MAX_FACES   equ 524288
+CHUNK_FACES equ 1024                   ; fixed per-chunk face capacity
+MAX_FACES   equ NCHUNKS * CHUNK_FACES
 
 ; ---- face directions ----
 DIR_PX  equ 0
@@ -171,8 +182,8 @@ INV_STEVE_PY  equ 132
 INV_CUR_SPEED equ 2                         ; screen px per mouse count
 
 ; ---- mobs ----
-MOB_N       equ 12
-MOB_STRIDE  equ 48
+MOB_N       equ 16
+MOB_STRIDE  equ 64
 MOB_MX      equ 0
 MOB_MY      equ 4
 MOB_MZ      equ 8
@@ -185,6 +196,14 @@ MOB_TIMER   equ 32
 MOB_HURT    equ 36
 MOB_KVX     equ 40
 MOB_KVZ     equ 44
+MOB_WALK    equ 48                  ; walk cycle phase (angle units 65536 = 360)
+MOB_ANIM    equ 52                  ; leg swing blend 0..256
+MOB_ATKCD   equ 56                  ; attack cooldown ticks
+MOB_AGGR    equ 60                  ; unused / padding
+MOB_WALK_INC equ 900               ; phase advance per moved tick
+MOB_SWING_AMP equ 10486              ; 0.125 block leg swing
+PLAYER_HP_MAX equ 20
+PLAYER_IFRAME equ 12                ; hurt immunity ticks
 MOB_SPEED   equ 1500               ; walk speed 16.16 blocks/tick
 MOB_GRAV    equ 183
 MOB_MAXFALL equ 11796
@@ -213,3 +232,5 @@ COL_SKY_HORIZ  equ 0xB0D6F2
 COL_FOG_DAY    equ 0xB4D8F4
 COL_UNDERWATER equ 0x14447A
 COL_MENU_BG    equ 0x10141C
+
+

@@ -535,6 +535,63 @@ text_center:
     pop ebx
     ret
 
+; draw_heart: EAX=x, EBX=y, ESI=color - 16x16 pixel heart
+draw_heart:
+    pushad
+    mov [hh_x], eax
+    mov [hh_y], ebx
+    mov [hh_c], esi
+    mov eax, [hh_x]
+    add eax, 2
+    mov ebx, [hh_y]
+    add ebx, 2
+    mov ecx, 5
+    mov edx, 5
+    mov esi, [hh_c]
+    call fb_fill
+    mov eax, [hh_x]
+    add eax, 9
+    mov ebx, [hh_y]
+    add ebx, 2
+    mov ecx, 5
+    mov edx, 5
+    mov esi, [hh_c]
+    call fb_fill
+    mov eax, [hh_x]
+    add eax, 1
+    mov ebx, [hh_y]
+    add ebx, 5
+    mov ecx, 14
+    mov edx, 5
+    mov esi, [hh_c]
+    call fb_fill
+    mov eax, [hh_x]
+    add eax, 2
+    mov ebx, [hh_y]
+    add ebx, 10
+    mov ecx, 12
+    mov edx, 2
+    mov esi, [hh_c]
+    call fb_fill
+    mov eax, [hh_x]
+    add eax, 4
+    mov ebx, [hh_y]
+    add ebx, 12
+    mov ecx, 8
+    mov edx, 2
+    mov esi, [hh_c]
+    call fb_fill
+    mov eax, [hh_x]
+    add eax, 6
+    mov ebx, [hh_y]
+    add ebx, 14
+    mov ecx, 4
+    mov edx, 2
+    mov esi, [hh_c]
+    call fb_fill
+    popad
+    ret
+
 ; ---------------- HUD ----------------
 draw_hud:
     pushad
@@ -574,7 +631,7 @@ draw_hud:
     mov eax, 0x00FFFFFF
     mov edi, 1
     call text_out
-    mov eax, [face_count]
+    mov eax, [faces_vis]
     mov ebx, [t_x]
     mov edx, 10
     mov ecx, 2
@@ -678,6 +735,26 @@ draw_hud:
     mov edi, 1
     call text_out
 
+    ; ---- player health hearts (10 x 2 hp) ----
+    mov dword [hh_i], 0
+.hearts:
+    mov ebx, [hh_i]
+    shl ebx, 1
+    inc ebx                         ; hp needed to fill this heart
+    mov esi, 0x00501818             ; empty heart
+    cmp [player_hp], ebx
+    jl .heart_go
+    mov esi, 0x00E03030             ; filled heart
+.heart_go:
+    mov eax, [hh_i]
+    imul eax, eax, 18
+    add eax, 296
+    mov ebx, 668
+    call draw_heart
+    inc dword [hh_i]
+    cmp dword [hh_i], 10
+    jl .hearts
+
     ; ---- hotbar ----
     mov dword [hb_i], 0
 .hb:
@@ -753,6 +830,35 @@ draw_hud:
     mov eax, 0x00FFFFFF
     mov edi, 1
     call text_center
+
+    ; ---- hurt flash border ----
+    cmp dword [player_hurt], 0
+    je .no_hflash
+    mov eax, 0
+    mov ebx, 0
+    mov ecx, SCREEN_W
+    mov edx, 14
+    mov esi, 0x00C02020
+    call fb_fill
+    mov eax, 0
+    mov ebx, SCREEN_H - 14
+    mov ecx, SCREEN_W
+    mov edx, 14
+    mov esi, 0x00C02020
+    call fb_fill
+    mov eax, 0
+    mov ebx, 14
+    mov ecx, 14
+    mov edx, SCREEN_H - 28
+    mov esi, 0x00C02020
+    call fb_fill
+    mov eax, SCREEN_W - 14
+    mov ebx, 14
+    mov ecx, 14
+    mov edx, SCREEN_H - 28
+    mov esi, 0x00C02020
+    call fb_fill
+.no_hflash:
     popad
     ret
 

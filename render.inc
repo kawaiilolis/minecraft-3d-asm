@@ -1018,10 +1018,14 @@ render_pass:
     jne .want_water
     cmp edx, BLK_WATER
     je .next_face
+    cmp edx, BLK_WFLOW
+    jae .next_face
     jmp .blk_ok
 .want_water:
     cmp edx, BLK_WATER
-    jne .next_face
+    je .blk_ok
+    cmp edx, BLK_WFLOW
+    jb .next_face
 .blk_ok:
     ; direction
     movzx ecx, byte [eax+F_DIR]

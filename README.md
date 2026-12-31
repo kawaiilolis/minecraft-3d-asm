@@ -28,8 +28,8 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 | Shift | chạy nhanh (khi bay: hạ xuống; Ctrl cũng hạ được) |
 | F | bật/tắt chế độ bay (Space bay lên) |
 | Chuột trái / Q | tấn công mob (trúng mob trước khối) hoặc đập khối |
-| Chuột phải | đặt khối đang chọn từ hotbar (vào ô kề mặt đang nhắm) |
-| E | mở/đóng túi đồ: 36 ô (27 kho + 9 hotbar), bảng creative 23 khối, nhân vật Steve, kéo-thả bằng con trỏ ảo |
+| Chuột phải | đặt khối đang chọn từ hotbar (vào ô kề mặt đang nhắm); đặt nước (id 7) sẽ chảy lan + rơi xuống |
+| E | mở/đóng túi đồ: 36 ô (27 kho + 9 hotbar), bảng creative 24 khối cuộn được, nhân vật Steve, kéo-thả bằng con trỏ ảo |
 | Cuộn chuột | đổi ô hotbar (khi đang chơi) / cuộn bảng khối creative (khi mở túi đồ) |
 | 1 – 9 | chọn khối trên hotbar |
 | ESC | menu tạm dừng: Resume / New World / Quit (mũi tên hoặc W/S, xác nhận bằng Enter/Space, ESC để thoát) |
@@ -38,10 +38,14 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 ## Tính năng
 
 - Thế giới voxel **256×256×64** (4.194.304 khối): núi, đồi, đồng cỏ, nhiều hồ/biển (nước trong một phần), bãi cát, rừng cây, quặng (gold/diamond + ore gen theo cột), bedrock.
-- ~340.000 mặt khối được tô bằng phần mềm: z-buffer, cắt mặt sau (backface + lateral cull), fog palette theo khoảng cách, trời gradient, mặt trời, pass nước trong suốt.
-- **24 loại khối** (thêm obsidian, glowstone, băng, đất sét, mossy, gạch đỏ, xanh, bí ngô, bookshelf) với 32 tile texture 16×16 sinh thủ tục.
-- **12 mob** (3 loại: zombie, pig, creeper) đi lang thang, trọng lực, va chạm; đánh bằng chuột trái/Q (mỗi phát −4 HP, 5 phát hạ, có hurt flash + knockback), chết hồi sinh sau ~6 giây.
-- **Túi đồ (E)**: 36 ô (27 kho + 9 hotbar), bảng creative 18 khối hiển thị cuộn được, kéo-thả item, xem trước nhân vật Steve vẽ bằng pixel rects.
+- **Làng**: tự chọn vị trí đất khô gần giữa map, san phẳng bán kính 19, đường đá 3 ô hình chữ thập, 4 nhà (nền ván, tường ván, cột + diềm gỗ, cửa 2 ô, cửa sổ glowstone, mái gạch 2 lớp, bookshelf trong nhà), giếng nước 3×3 có mái, ruộng 9×5 (viền gỗ, mương nước, luống đất + cây trồng).
+- **Hang + lava dưới lòng đất**: carve bằng value-noise 3D lưới 32×9×32 (chỉ khoét đá, chừa trần ≥5 khối dưới đáy biển, cách mặt ≥6 khối); hang ở y ≤ 7 tự đầy **lava** (id 24, gây sát thương khi chạm).
+- **Nước chảy**: nguồn id 7 lan sang ô kề thành dòng cấp 2 (`26`) rồi cấp 1 (`25`), rơi xuống thành cột (`27`), tự rút khi mất nguồn; hàng đợi vòng 32768 ô, ngân sách 48 ô/tick, chỉ rebuild các chunk bị ảnh hưởng.
+- **16 mob** (4 zombie, 4 pig, 4 creeper, 4 **skeleton** thù địch): đi lang thang hoặc truy đuổi người chơi trong 14 khối (bật nhảy qua vật cản 1 khối), skeleton đánh cận chiến −2 HP; chân mob đung đưa theo chu kỳ bước đi, mob quay mặt theo hướng đi.
+- **Sinh tồn**: người chơi 20 HP (10 trái tim trên HUD), hurt flash + viền đỏ + iframe 12 tick, chết hồi sinh về điểm spawn với đủ máu.
+- ~600.000 mặt khối được tô bằng phần mềm (lưu cố định 1024 slot/chunk, tổng `faces_vis`): z-buffer, cắt mặt sau (backface + lateral cull), fog palette theo khoảng cách, trời gradient, mặt trời, pass nước trong suốt.
+- **24 loại khối đặt được + lava** (obsidian, glowstone, băng, đất sét, mossy, gạch đỏ, xanh, bí ngô, bookshelf, lava) với 32 tile texture 16×16 sinh thủ tục.
+- **Túi đồ (E)**: 36 ô (27 kho + 9 hotbar), bảng creative 24 khối hiển thị cuộn được, kéo-thả item, xem trước nhân vật Steve vẽ bằng pixel rects.
 - FOV 90° ngang (`FOCAL = 512*65536` full-res / `RENDER_FOCAL = 256*65536` half-res).
 - Ngắm khối đang cầm ở góc dưới-phải (viewmodel 3 mặt: trái/phải/trên) vẽ bằng texture + palette LUT y như khối trong thế giới, đổi theo hotbar.
 - Vật lý: trọng lực, nhảy (cao ~1.75 block), va chạm AABB, chạy nhanh, bay, bơi/lặn dưới nước (fog + màu nước đổi khi mắt dưới mặt nước), trồi lên bờ 1 block từ dưới nước.
@@ -67,12 +71,14 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 | `hw.inc` | VBE mode, IDT/PIC/PIT 100Hz, bàn phím + chuột PS/2, qemu_exit |
 | `gfx.inc` | clear framebuffer, vẽ hình chữ nhật, font, text, sin/cos |
 | `textures.inc` | palette, fog palette + render LUT (`lut_pal`), sky gradient, sinh texture atlas |
-| `world.inc` | get/set block, noise, sinh địa hình + cây, build_faces theo chunk, find_spawn |
+| `world.inc` | get/set block, noise, sinh địa hình + cây, build_faces theo chunk, dirty rebuild, find_spawn |
+| `village.inc` | sinh hang + lava (value noise 3D), chọn vị trí làng, dựng nhà/đường/giếng/ruộng |
+| `water.inc` | mô phỏng nước chảy: hàng đợi lan/đọng, rút cạn, đánh dấu chunk dirty |
 | `render.inc` | camera basis, project, clip, edge setup + rasterize tam giác (macro), chunk culling, pass khối/nước, mặt trời |
 | `player.inc` | input, update_camera, vật lý, va chạm, DDA pick, đặt khối |
 | `hud.inc` | HUD, hotbar, crosshair, wireframe khối nhắm, viewmodel khối cầm tay, vẽ menu |
 | `inventory.inc` | túi đồ E: vẽ panel, kéo-thả slot, bảng creative, con trỏ ảo |
-| `mobs.inc` | AI/update mob, raycast + combat, vẽ mob kiểu box 3D |
+| `mobs.inc` | AI/update mob (đi lang thang, truy đuổi, đánh), đung đưa chân, raycast + combat, vẽ mob kiểu box 3D |
 | `font8x16.inc` | dữ liệu font 8×16 (ASCII 32..126, bit 7 = pixel trái) |
 | `build.ps1`, `build.bat` | assemble kernel + boot, đóng gói `game.img` |
 | `run.bat`, `run_debug.bat` | chạy QEMU với cửa sổ SDL (chuột khóa khi click) |

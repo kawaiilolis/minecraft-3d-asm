@@ -17,7 +17,9 @@ section .text
 %include "gfx.inc"
 %include "textures.inc"
 %include "world.inc"
+%include "village.inc"
 %include "player.inc"
+%include "water.inc"
 %include "render.inc"
 %include "mobs.inc"
 %include "hud.inc"
@@ -156,6 +158,7 @@ main_loop:
 .ph_loop:
     call physics_tick
     call update_mobs
+    call water_tick
     dec dword [ph_cnt]
     jnz .ph_loop
 
@@ -170,7 +173,10 @@ main_loop:
     call get_block
     xor edx, edx
     cmp al, BLK_WATER
-    jne .uw_ok
+    je .uw_yes
+    cmp al, BLK_WFLOW
+    jb .uw_ok
+.uw_yes:
     mov edx, 1
 .uw_ok:
     mov [underwater], dl
@@ -310,6 +316,7 @@ new_world:
     pushad
     call generate_world
     call build_faces
+    call water_init
     call find_spawn
     call reset_inventory
     call spawn_mobs
@@ -331,6 +338,9 @@ new_world:
     mov dword [mouse_wheel], 0
     mov byte [mouse_lpress], 0
     mov byte [mouse_rpress], 0
+    mov dword [player_hp], PLAYER_HP_MAX
+    mov dword [player_hurt], 0
+    mov dword [player_iframe], 0
     mov eax, COL_FOG_DAY
     call build_fog_pal
     call update_camera
@@ -479,12 +489,72 @@ gw_xb:          resd 1
 gw_yb:          resd 1
 gw_zc:          resd 1
 gw_xc:          resd 1
+gw_fend:        resd 1
+mdb_x:          resd 1
+mdb_y:          resd 1
+mdb_z:          resd 1
+rd_left:        resd 1
+rd_i:           resd 1
+; ---- caves / village (round 5) ----
+cv_xc:          resd 1
+cv_zc:          resd 1
+sm_tab:         resb 16
+gc_ytop:        resd 1
+gc_ix:          resd 1
+gc_iy:          resd 1
+gc_iz:          resd 1
+gc_wx:          resd 1
+gc_wz:          resd 1
+gc_xa:          resd 1
+gc_xb:          resd 1
+gc_xc:          resd 1
+gc_xd:          resd 1
+gc_y:           resd 1
+gc_x:           resd 1
+vs_i:           resd 1
+vil_x0:         resd 1
+vil_x1:         resd 1
+vil_z0:         resd 1
+vil_z1:         resd 1
+vil_cx:         resd 1
+vil_cz:         resd 1
+vil_h:          resd 1
+vil_tx:         resd 1
+vil_tz:         resd 1
+vil_i:          resd 1
+vil_w:          resd 1
+vil_hi:         resd 1
+vil_hx:         resd 1
+vil_hz:         resd 1
+vil_door:       resd 1
+vil_lx:         resd 1
+vil_lz:         resd 1
+vil_wy:         resd 1
+alignb 16
+cave_lat:       resb 32 * 9 * 32
+; ---- flowing water ----
+wk_x:           resd 1
+wk_y:           resd 1
+wk_z:           resd 1
+wtr_left:       resd 1
+wtr_idx:        resd 1
+wtr_x:          resd 1
+wtr_y:          resd 1
+wtr_z:          resd 1
+wtr_lvl:        resd 1
+wtr_nid:        resd 1
+wq_head:        resd 1
+wq_tail:        resd 1
+wq_cnt:         resd 1
+alignb 16
+wq_buf:         resd WQ_SIZE
 alignb 16
 chunk_start:    resd NCHUNKS
 chunk_cnt:      resd NCHUNKS
 chunk_wx:       resd NCHUNKS
 chunk_wy:       resd NCHUNKS
 chunk_wz:       resd NCHUNKS
+dirty_chk:      resb NCHUNKS
 alignb 16
 world:          resb WORLD_SIZE
 alignb 16
@@ -512,6 +582,9 @@ player_x:       resd 1
 player_y:       resd 1
 player_z:       resd 1
 player_vy:      resd 1
+player_hp:      resd 1
+player_hurt:    resd 1
+player_iframe:  resd 1
 pl_vx:          resd 1
 pl_vz:          resd 1
 pl_nx:          resd 1
@@ -594,12 +667,22 @@ rm_col:         resd 1
 rm_dir:         resd 1
 rm_c:           resd 1
 rm_fz:          resd 1
+rm_sw:          resd 1
+rm_swd:         resd 1
+rm_swx:         resd 1
+rm_swz:         resd 1
+at2_x:          resd 1
+at2_y:          resd 1
+at2_z:          resd 1
 um_i:           resd 1
 um_ptr:         resd 1
 um_vx:          resd 1
 um_vz:          resd 1
 um_nx:          resd 1
 um_ny:          resd 1
+um_dx:          resd 1
+um_dz:          resd 1
+um_moved:       resd 1
 mpr_ptr:        resd 1
 mpr_try:        resd 1
 mpr_x:          resd 1
@@ -753,6 +836,11 @@ dl_x:           resd 1
 dl_y:           resd 1
 hb_i:           resd 1
 hb_x:           resd 1
+hh_i:           resd 1
+hh_x:           resd 1
+hh_y:           resd 1
+hh_c:           resd 1
+faces_vis:      resd 1
 mn_i:           resd 1
 
 ; ---- held block viewmodel (parallelogram textured fill) ----

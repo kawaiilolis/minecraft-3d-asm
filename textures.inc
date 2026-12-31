@@ -743,13 +743,32 @@ p_books:
     mov eax, 7 * 16 + 3
     ret
 
+p_lava:
+    mov eax, ecx
+    shr eax, 3
+    and eax, 7
+    add eax, 6
+    mov edx, [tp_px]
+    add edx, ebx
+    and edx, 7
+    cmp edx, 3
+    jae .n
+    add eax, 2
+.n:
+    cmp eax, 15
+    jle .ok
+    mov eax, 15
+.ok:
+    add eax, 24 * 16
+    ret
+
 tile_pat_tab:
     dd p_grass_top, p_grass_side, p_dirt, p_stone, p_cobble, p_sand
     dd p_wood_side, p_wood_top, p_leaves, p_planks, p_water, p_bedrock
     dd p_snow, p_brick, p_gold, p_diamond
     dd p_obsidian, p_glow, p_ice, p_clay, p_mossy, p_redwool
-    dd p_bluewool, p_pumpkin, p_pumpkin_top, p_books
-    dd p_stone, p_stone, p_stone, p_stone, p_stone, p_stone
+    dd p_bluewool, p_pumpkin, p_pumpkin_top, p_books, p_lava
+    dd p_stone, p_stone, p_stone, p_stone, p_stone
 
 ; ---------------- atlas generation ----------------
 build_atlas:
