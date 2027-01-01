@@ -389,6 +389,8 @@ mouse_rpress:   resb 1
 lfb_base:       resd 1
 lfb0:           resd 1
 fb_page:        resd 1
+fb_pages:       resd 1
+fb_bpp:         resd 1
 keys:           resb 128
 keys_ext:       resb 128
 keys_press:     resb 128
@@ -1107,3 +1109,5 @@ alignb 16
 fb_half:        resd RENDER_W * RENDER_H  ; 3D scene buffer (upscaled 2x to the display page)
 alignb 16
 wlist:          resd WLIST_MAX           ; water face indices gathered during solid pass
+alignb 16
+fb_shadow:      resd SCREEN_W * SCREEN_H ; 32bpp software frame buffer (24bpp VBE fallback)

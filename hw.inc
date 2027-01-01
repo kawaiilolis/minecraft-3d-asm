@@ -28,35 +28,7 @@ vbe_write:                      ; AX=index, BX=value
     ret
 
 init_video:
-    mov ax, 4                   ; disable
-    xor bx, bx
-    call vbe_write
-    mov ax, 1                   ; xres
-    mov bx, SCREEN_W
-    call vbe_write
-    mov ax, 2                   ; yres
-    mov bx, SCREEN_H
-    call vbe_write
-    mov ax, 3                   ; bpp
-    mov bx, 32
-    call vbe_write
-    mov ax, 6                   ; virtual width
-    mov bx, SCREEN_W
-    call vbe_write
-    mov ax, 7                   ; virtual height = 3 pages for triple buffering
-    mov bx, SCREEN_H * FB_PAGES
-    call vbe_write
-    mov ax, 8
-    xor bx, bx
-    call vbe_write
-    mov ax, 9
-    xor bx, bx
-    call vbe_write
-    mov ax, 4                   ; enable | LFB
-    mov bx, 0x41
-    call vbe_write
-    ; scanout starts at page 0; lfb_base draws into page 1
-    ; find PCI VGA BAR0 (vendor 1234:1111)
+    ; ---- PCI scan for Bochs/QEMU std VGA (1234:1111) ----
     mov dword [lfb0], 0xFD000000
     xor ebx, ebx
 .pci_dev:
@@ -92,31 +64,96 @@ init_video:
     in eax, dx
     or ax, 0x0002
     out dx, eax
-    jmp .pci_done
+    jmp .bochs
 .pci_next:
     inc ebx
     cmp ebx, 32
     jb .pci_dev
-.pci_done:
-    ; triple buffer in VRAM: page 0 is shown first, drawing starts on page 1
+
+    ; ---- no Bochs VGA: BIOS VBE fallback prepared by boot.asm ----
+    ; Result block at 0x0500: magic 'VBE1', LFB phys, pitch, bpp, ok.
+    cmp dword [0x0500], 0x31454256  ; 'VBE1'
+    jne .no_vbe
+    cmp byte [0x050B], 0
+    je .no_vbe
+    mov eax, [0x0504]
+    test eax, eax
+    jz .no_vbe
+    mov [lfb0], eax
     mov dword [fb_page], 0
+    mov dword [fb_pages], 1
+    movzx eax, byte [0x050A]
+    mov [fb_bpp], eax
+    cmp eax, 24
+    je .fb24
+    cmp eax, 32
+    jne .no_vbe
+    mov eax, [lfb0]
+    mov [lfb_base], eax
+    ret
+.fb24:
+    mov dword [lfb_base], fb_shadow
+    ret
+.no_vbe:
+    mov dword [fb_page], 0
+    mov dword [fb_pages], 1
+    mov dword [fb_bpp], 32
+    mov eax, [lfb0]
+    mov [lfb_base], eax
+    ret
+
+    ; ---- Bochs std VGA: program Bochs VBE registers, triple buffered ----
+.bochs:
+    mov ax, 4                   ; disable
+    xor bx, bx
+    call vbe_write
+    mov ax, 1                   ; xres
+    mov bx, SCREEN_W
+    call vbe_write
+    mov ax, 2                   ; yres
+    mov bx, SCREEN_H
+    call vbe_write
+    mov ax, 3                   ; bpp
+    mov bx, 32
+    call vbe_write
+    mov ax, 6                   ; virtual width
+    mov bx, SCREEN_W
+    call vbe_write
+    mov ax, 7                   ; virtual height = 3 pages for triple buffering
+    mov bx, SCREEN_H * FB_PAGES
+    call vbe_write
+    mov ax, 8
+    xor bx, bx
+    call vbe_write
+    mov ax, 9
+    xor bx, bx
+    call vbe_write
+    mov ax, 4                   ; enable | LFB
+    mov bx, 0x41
+    call vbe_write
+    ; scanout starts at page 0; lfb_base draws into page 1
+    mov dword [fb_page], 0
+    mov dword [fb_pages], FB_PAGES
+    mov dword [fb_bpp], 32
     mov eax, [lfb0]
     add eax, FB_PAGE_BYTES
     mov [lfb_base], eax
     ret
 
 ; ---------------- triple buffering: page flip ----------------
-; Display cycles 0 -> 1 -> 2 -> 0 via VBE Y_OFFSET (page height = SCREEN_H).
-; Drawing always targets the page after the displayed one, i.e. never the page
-; currently scanned out nor the page that was displayed until this flip, so a
-; late host refresh can never sample the buffer being drawn.
+; Bochs std VGA cycles display pages 0 -> 1 -> 2 via VBE Y_OFFSET.
+; Single-page fallback (BIOS VBE on non-Bochs VGA): 32bpp draws straight
+; into the LFB; 24bpp converts fb_shadow (32bpp) -> packed LFB in place.
 fb_flip:
     push eax
     push ebx
     push edx
+    cmp dword [fb_pages], 1
+    je .single
+.multi:
     mov eax, [fb_page]
     inc eax
-    cmp eax, FB_PAGES
+    cmp eax, [fb_pages]
     jb .shown_ok
     xor eax, eax
 .shown_ok:
@@ -128,7 +165,7 @@ fb_flip:
     ; draw target = page after the displayed one
     mov eax, [fb_page]
     inc eax
-    cmp eax, FB_PAGES
+    cmp eax, [fb_pages]
     jb .draw_ok
     xor eax, eax
 .draw_ok:
@@ -141,6 +178,49 @@ fb_flip:
     add eax, [lfb0]
     mov edx, [eax]
     mov [eax], edx
+    pop edx
+    pop ebx
+    pop eax
+    ret
+.single:
+    cmp dword [fb_bpp], 24
+    jne .sdone
+    push ecx
+    push esi
+    push edi
+    push ebp
+    mov esi, fb_shadow
+    mov edi, [lfb0]
+    mov ecx, SCREEN_W * SCREEN_H / 4
+.c24:
+    ; 4 x 32bpp (00RRGGBB) -> 12 bytes packed 24bpp (B,G,R)
+    mov eax, [esi]
+    mov ebx, [esi+4]
+    mov edx, [esi+8]
+    mov ebp, [esi+12]
+    and eax, 0x00FFFFFF             ; B0 G0 R0 0
+    shl ebx, 24                     ; B1 0 0 0
+    or eax, ebx
+    mov [edi], eax                  ; B0 G0 R0 B1
+    mov ebx, [esi+4]
+    shr ebx, 8                      ; 0 G1 R1 0 (bytes G1,R1)
+    mov eax, edx
+    shl eax, 16                     ; B2 G2 0 0
+    or ebx, eax
+    mov [edi+4], ebx                ; G1 R1 B2 G2
+    shr edx, 16                     ; R2
+    shl ebp, 8                      ; B3 G3 R3 0
+    or edx, ebp
+    mov [edi+8], edx                ; R2 B3 G3 R3
+    add esi, 16
+    add edi, 12
+    dec ecx
+    jnz .c24
+    pop ebp
+    pop edi
+    pop esi
+    pop ecx
+.sdone:
     pop edx
     pop ebx
     pop eax

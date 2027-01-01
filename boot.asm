@@ -87,6 +87,72 @@ ok:
     dec word [remain]
     jnz read_loop
 
+    ; ---- VBE fallback mode set via BIOS ----
+    ; Result block at 0x0500: [0]=magic 'VBE1', [4]=LFB phys, [8]=pitch word,
+    ; [10]=bpp byte, [11]=ok byte.  Lets the kernel drive non-Bochs VGA
+    ; (cirrus / vmware / qxl / virtio) through a BIOS-set VBE mode; the kernel's
+    ; PCI scan for Bochs std VGA (1234:1111) overrides it with triple buffering.
+    sti
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov dword [0x0500], 0
+    mov dword [0x0504], 0
+    mov dword [0x0508], 0
+    mov si, vbe_modes
+.try_mode:
+    mov cx, [si]
+    test cx, cx
+    jz .vbe_done
+    push si
+    mov ax, 0x4F01
+    mov di, 0x3200
+    int 0x10
+    pop si
+    xor bx, bx
+    mov ds, bx
+    mov es, bx
+    cmp ax, 0x004F
+    jne .next_mode
+    test word [0x3200], 0x0080    ; linear framebuffer available
+    jz .next_mode
+    mov ax, [si+2]
+    cmp ax, [0x3210]              ; BytesPerScanLine
+    jne .next_mode
+    mov al, [si+4]
+    cmp al, [0x3219]              ; BitsPerPixel
+    jne .next_mode
+    mov cx, [si]
+    or cx, 0x4000                 ; mode | linear framebuffer
+    push si
+    mov ax, 0x4F02
+    mov bx, cx
+    int 0x10
+    pop si
+    xor bx, bx
+    mov ds, bx
+    mov es, bx
+    cmp ax, 0x004F
+    jne .next_mode
+    mov dword [0x0500], 'VBE1'
+    mov eax, [0x3228]             ; PhysBasePtr
+    mov [0x0504], eax
+    mov ax, [0x3210]              ; pitch
+    mov [0x0508], ax
+    mov al, [0x3219]              ; bpp
+    mov [0x050A], al
+    mov byte [0x050B], 1
+    jmp .vbe_done
+.next_mode:
+    add si, 6
+    jmp .try_mode
+.vbe_done:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    cli
+    cld
+
     ; ---- enter 32-bit protected mode ----
     cli
     in al, 0x92             ; fast A20 gate
@@ -109,6 +175,13 @@ sec:        db 2
 buf_seg:    dw 0x1000
 buf_off:    dw 0
 remain:     dw 0
+vbe_modes:
+    dw 0x0144, 4096               ; 1024x768x32 (std/vmware/qxl/virtio VBE)
+    db 32, 0
+    dw 0x0118, 3072               ; 1024x768x24 (cirrus VBE)
+    db 24, 0
+    dw 0, 0
+    db 0, 0
 
 ; ---- GDT ----
 align 8

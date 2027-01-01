@@ -2,7 +2,7 @@
 
 Game voxel 3D kiểu Minecraft viết **100% bằng assembly x86 (NASM, 32-bit protected mode)**.
 Không C, không compiler, không file ảnh/texture ngoài — mọi thứ (thế giới, texture pixel-art tĩnh nhúng trong data ASM, palette, bầu trời gradient + mây) đều nằm trong source ASM.
-Boot từ đĩa mềm 1.44MB trong QEMU, đồ họa 1024×768×32 (VBE linear framebuffer), renderer software có z-buffer.
+Boot từ đĩa mềm 1.44MB trong QEMU, đồ họa 1024×768 (32bpp, hoặc 24bpp nếu card VGA không có chế độ 32bpp) qua VBE linear framebuffer, renderer software có z-buffer.
 
 ## Build & chạy
 
@@ -12,8 +12,12 @@ run.bat       :: mở cửa sổ QEMU SDL (1024×768); bấm vào cửa sổ đ�
 run_debug.bat :: như trên, kèm log [MC] ... ra console
 ```
 
-Yêu cầu: NASM (`%LOCALAPPDATA%\bin\NASM\nasm.exe` hoặc trong PATH) và QEMU (`C:\Program Files\qemu\qemu-system-i386.exe`).
+Yêu cầu: NASM (`%LOCALAPPDATA%\bin\NASM\nasm.exe` hoặc trong PATH) và QEMU. `run.bat` tự dò `qemu-system-i386.exe` / `qemu-system-x86_64.exe` trong `C:\Program Files\qemu` rồi tới PATH, và chạy với `-m 128 -vga std` (cần ≥ 64MB RAM vì BSS thế giới ~60MB).
 Repo chỉ chứa source; `game.img` được tạo bởi `build.bat`.
+
+**Tương thích VGA**: game chạy được với mọi card VGA của QEMU (`std`, `cirrus`, `vmware`, `qxl`, `virtio`) và cả khi không truyền `-vga`:
+- Có Bochs/QEMU std VGA (PCI `1234:1111`): kernel tự lập trình Bochs VBE (`0x1CE/0x1CF`) 1024×768×32 và bật triple buffering 3 trang.
+- Card khác (cirrus, vmware, qxl, virtio...): boot sector gọi BIOS INT 10h VBE (`4F01/4F02`) đặt 1024×768×32 (fallback 24bpp cho cirrus) và truyền LFB/pitch/bpp qua bộ nhớ thấp `0x0500`; kernel vẽ thẳng vào LFB (single page), nếu 24bpp thì vẽ vào `fb_shadow` 32bpp rồi `fb_flip` chuyển sang packed 24bpp (B,G,R). Lỗi màn hình đen trên máy khác trước đây là do kernel chỉ biết Bochs VBE và ghi vào LFB mặc định `0xFD000000` khi card không phải std VGA.
 
 Lưu ý chuột: cửa sổ SDL khóa chuột khi bấm vào màn hình game (xoay nhìn 360° không giới hạn, con trỏ được giấu).
 Bấm `Ctrl+Alt+G` để thả chuột về Windows.
@@ -71,12 +75,12 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 
 | File | Nội dung |
 |---|---|
-| `boot.asm` | boot sector: nạp kernel qua CHS, A20, GDT, nhảy sang 32-bit |
+| `boot.asm` | boot sector: nạp kernel qua CHS, đặt chế độ VBE 1024×768 qua BIOS INT 10h (32bpp, fallback 24bpp) cho card VGA không phải Bochs, ghi kết quả vào `0x0500`, A20, GDT, nhảy sang 32-bit |
 | `kernel.asm` | entry, main loop, xử lý menu, new_world, BSS |
 | `defs.inc` | hằng số dùng chung (khối, item, particle, mob, giao diện) |
 | `data.inc` | dữ liệu tĩnh: bảng góc mặt khối, chuỗi text, màu vật liệu `mat_rgb` (palette classic), `inv_init`, `inv_pal_ids`, icon pixel-art 16×16 của item (`item_icons`/`item_pal`), bảng tốc độ/aggr/chiều cao mob; `%include texmaps.inc` |
 | `texmaps.inc` | 96 slot atlas 16×16 tĩnh (96 × 256 byte; slot 0..26 tile gốc, 32..58 mip1 box-filter 2×2, 64..90 mip2 4×4, còn lại 0), mỗi byte = `mat*10 + shade`; nguồn của `tex_atlas` |
-| `hw.inc` | VBE mode, IDT/PIC/PIT 100Hz, bàn phím + chuột PS/2, qemu_exit |
+| `hw.inc` | video init (PCI scan Bochs `1234:1111` + Bochs VBE triple buffer, hoặc fallback VBE từ boot: single page 32bpp / `fb_shadow`→24bpp), `fb_flip`, IDT/PIC/PIT 100Hz, bàn phím + chuột PS/2, qemu_exit |
 | `gfx.inc` | clear framebuffer, vẽ hình chữ nhật, font, text, sin/cos, icon tile từ atlas |
 | `textures.inc` | palette, fog palette + render LUT (`lut_pal`), `build_atlas` copy 96 slot từ `tex_maps` sang `tex_atlas` |
 | `sky.inc` | round 9: `build_sky_lut` (gradient theo độ cao tia nhìn) + `build_cloud_map` (mây 64×64 tileable) + `clear_sky` (vẽ gradient + lớp mây phẳng ray/plane mỗi dòng, cuộn theo giờ) |
@@ -104,7 +108,7 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 - Render frame: lưu `lfb_base` (trang hiển thị kế tiếp) vào `rt_lfb_save`, trỏ `lfb_base` sang `fb_half`, chạy clear_sky/zbuf/sun/2 pass/highlight, khôi phục `lfb_base`, gọi `upscale_half`, `particles_draw`, rồi vẽ held block/item + HUD full-res.
 - Bầu trời (round 9): `build_sky_lut` dựng 1024 mức gradient (zenith `0x2C62C8` → azure `0x5C98E6` tại 0.35 → horizon `0xB6DCF8`) theo độ cao tia nhìn, không phụ thuộc pitch; `build_cloud_map` dựng 64×64 alpha mây tileable (value-noise 2 octave, hash theo ô). `clear_sky` với mỗi dòng: tra màu gradient, rồi nếu tia cắt mặt phẳng mây `CLOUD_Y=96` trong tầm `CLOUD_DMAX=230` thì tính tọa độ texel ở điểm cắt, bước texel tuyến tính `cs_du/cs_dv` cho cả dòng, alpha lấy từ `cloud_map` + bảng `cs_lut` (mờ dần theo khoảng cách) rồi blend màu mây `0xF2F8FF`. Mặt trời là 3 vòng: đĩa 12 px, corona ấm tới bán kính 37, halo bậc hai tới bán kính 62.
 - Toàn bộ scene/UI là tiếng Anh ASCII 32..126 (font 8×16 trong `font8x16.inc`).
-- Triple buffer: VBE virtual height = 2304 (3 trang 768 dòng); `fb_page` = trang đang hiển thị, `lfb_base` luôn trỏ vào trang tiếp theo (không bao giờ là trang đang hiển thị hay trang vừa bị thay); `fb_flip()` ghi `VBE_DISPI_INDEX_Y_OFFSET` = `fb_page*768`, đổi `lfb_base` sang trang kế tiếp và chạm 1 pixel trang đang hiển thị để QEMU vẽ lại; menu chỉ vẽ lại khi lựa chọn đổi.
+- Triple buffer: VBE virtual height = 2304 (3 trang 768 dòng); `fb_page` = trang đang hiển thị, `lfb_base` luôn trỏ vào trang tiếp theo (không bao giờ là trang đang hiển thị hay trang vừa bị thay); `fb_flip()` ghi `VBE_DISPI_INDEX_Y_OFFSET` = `fb_page*768`, đổi `lfb_base` sang trang kế tiếp và chạm 1 pixel trang đang hiển thị để QEMU vẽ lại; menu chỉ vẽ lại khi lựa chọn đổi. Khi không có Bochs VGA (`fb_pages=1`): không triple buffer, `fb_flip()` chỉ chuyển `fb_shadow`→LFB nếu 24bpp. `fb_shadow` thêm 3MB BSS nên cần RAM ≥ 64MB (`-m 128` trong `run.bat`).
 - Vòng lặp chính: chỉ render khi `ticks - last_ticks >= 2` (PIT 100Hz → tối đa ~50 fps); lúc nhàn (`main_idle`) dùng HLT cho CPU nghỉ.
 - Z-buffer (round 8): `zbuf` lưu `iz8 = 2^40 / z` (số nguyên 32-bit, càng gần càng lớn) thay cho float; so sánh `jle` có dấu; `NEAR_Z=10485` → `iz8` tối đa ≈ 104.86M < 2^27. `SCAN_SEG` bước dòng bằng XMM (`xmm4/5` = e1/e2 `(x, iz, u, v)`, `xmm6/7` = bước dốc), span rộng clamp `CLAMP_SX`.
 - Chuột PS/2: đọc đủ delta 9-bit có dấu (byte 1/2 + bit dấu `0x10`/`0x20` trong byte 0), không bỏ packet overflow; độ nhạy 40 đơn vị/góc.
