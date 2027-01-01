@@ -918,26 +918,37 @@ mark_dirty_block:
     ret
 
 ; rebuild_dirty_step: EAX = max chunks to rebuild -> rebuilds flagged chunks
+; Persistent round-robin scan pointer: a low-index dirty chunk can no longer
+; starve high-index chunks when the budget is smaller than the dirty count.
 rebuild_dirty_step:
     pushad
     mov [rd_left], eax
-    mov dword [rd_i], 0
+    mov dword [rd_seen], 0
+    mov ecx, [rd_scan]
+    cmp ecx, NCHUNKS
+    jb .rd_lp
+    xor ecx, ecx
 .rd_lp:
     cmp dword [rd_left], 0
     jle .rd_done
-    mov ecx, [rd_i]
-    cmp ecx, NCHUNKS
+    cmp dword [rd_seen], NCHUNKS
     jge .rd_done
     cmp byte [dirty_chk + ecx], 0
     je .rd_next
     mov byte [dirty_chk + ecx], 0
     mov eax, ecx
-    call build_faces_chunk
+    call build_faces_chunk          ; pushad/popad preserves ecx (scan index)
     dec dword [rd_left]
 .rd_next:
-    inc dword [rd_i]
+    inc ecx
+    cmp ecx, NCHUNKS
+    jb .rd_nowrap
+    xor ecx, ecx
+.rd_nowrap:
+    inc dword [rd_seen]
     jmp .rd_lp
 .rd_done:
+    mov [rd_scan], ecx
     popad
     ret
 

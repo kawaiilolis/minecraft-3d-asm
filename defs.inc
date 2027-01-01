@@ -164,6 +164,7 @@ F_DIR       equ 4
 F_TILE      equ 5
 CHUNK_FACES equ 1024                   ; fixed per-chunk face capacity
 MAX_FACES   equ NCHUNKS * CHUNK_FACES
+WLIST_MAX   equ 65536                  ; water face index list capacity (collected in solid pass)
 
 ; ---- face directions ----
 DIR_PX  equ 0

@@ -245,12 +245,24 @@ draw_char_state:
     ret
 
 ; glyph_blit: ESI=glyph, EBX=x, EDX=y, EAX=color, ECX=scale. Clobbers all.
+; Fast unrolled paths for scale 1 and 2 (HUD/menu/inventory); generic loop
+; for any other scale.
+%macro GB1 2                        ; scale 1: mask, x byte offset
+    test al, %1
+    jz %%skip
+    mov [edi + %2], ebx
+%%skip:
+%endmacro
+%macro GB2 2                        ; scale 2: mask, x byte offset
+    test al, %1
+    jz %%skip
+    mov [edi + %2], ebx
+    mov [edi + %2 + 4], ebx
+    mov [edi + SCREEN_W*4 + %2], ebx
+    mov [edi + SCREEN_W*4 + %2 + 4], ebx
+%%skip:
+%endmacro
 glyph_blit:
-    mov [gb_glyph], esi
-    mov [gb_x], ebx
-    mov [gb_y], edx
-    mov [gb_color], eax
-    mov [gb_scale], ecx
     test ebx, ebx
     js .done
     test edx, edx
@@ -265,6 +277,21 @@ glyph_blit:
     add edi, edx
     cmp edi, SCREEN_H
     jg .done
+    ; top-left destination pointer
+    imul edi, edx, SCREEN_W
+    add edi, ebx
+    shl edi, 2
+    add edi, [lfb_base]
+    cmp ecx, 1
+    je .s1
+    cmp ecx, 2
+    je .s2
+    ; ---- generic path (scale >= 3 or 0) ----
+    mov [gb_glyph], esi
+    mov [gb_x], ebx
+    mov [gb_y], edx
+    mov [gb_color], eax
+    mov [gb_scale], ecx
     xor ebp, ebp
 .row:
     mov esi, [gb_glyph]
@@ -308,7 +335,49 @@ glyph_blit:
     inc ebp
     cmp ebp, 16
     jl .row
+    ret
+.s1:
+    mov ebx, eax                    ; color
+    mov ebp, 16
+.r1:
+    movzx eax, byte [esi]
+    test eax, eax
+    jz .r1n
+    GB1 0x80, 0
+    GB1 0x40, 4
+    GB1 0x20, 8
+    GB1 0x10, 12
+    GB1 0x08, 16
+    GB1 0x04, 20
+    GB1 0x02, 24
+    GB1 0x01, 28
+.r1n:
+    inc esi
+    add edi, SCREEN_W*4
+    dec ebp
+    jnz .r1
 .done:
+    ret
+.s2:
+    mov ebx, eax                    ; color
+    mov ebp, 16
+.r2:
+    movzx eax, byte [esi]
+    test eax, eax
+    jz .r2n
+    GB2 0x80, 0
+    GB2 0x40, 8
+    GB2 0x20, 16
+    GB2 0x10, 24
+    GB2 0x08, 32
+    GB2 0x04, 40
+    GB2 0x02, 48
+    GB2 0x01, 56
+.r2n:
+    inc esi
+    add edi, SCREEN_W*8
+    dec ebp
+    jnz .r2
     ret
 
 ; text_int: EAX=value(unsigned), EBX=x, EDX=y, ECX=scale, ESI=color, EDI=shadow

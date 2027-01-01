@@ -44,6 +44,17 @@ center_off:                 ; per dir: 3 dwords dx,dy,dz
     dd 32768, 32768, 65536  ; +Z
     dd 32768, 32768, 0      ; -Z
 
+; corner constructor per dir: c0 = center + s1*half[a1] + s2*half[a2],
+; c1 = c0 + e1, c3 = c0 + e3, c2 = c0 + e1 + e3 (world axes 0=X,1=Y,2=Z;
+; signs 0=+1, 1=-1). Matches corner_tab ordering above.
+face_ctor_desc:
+    db 1,0, 2,1,  2,0, 1,1   ; +X: c0 (+Y,-Z)  e1 +Z  e3 -Y
+    db 1,0, 2,0,  2,1, 1,1   ; -X: c0 (+Y,+Z)  e1 -Z  e3 -Y
+    db 0,1, 2,1,  2,0, 0,0   ; +Y: c0 (-X,-Z)  e1 +Z  e3 +X
+    db 0,1, 2,1,  0,0, 2,0   ; -Y: c0 (-X,-Z)  e1 +X  e3 +Z
+    db 0,1, 1,0,  0,0, 1,1   ; +Z: c0 (-X,+Y)  e1 +X  e3 -Y
+    db 0,0, 1,0,  0,1, 1,1   ; -Z: c0 (+X,+Y)  e1 -X  e3 -Y
+
 ; face shading brightness per dir (16.16)
 face_shade32:
     dd 0x0CCCC   ; +X

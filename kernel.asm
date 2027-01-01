@@ -501,6 +501,8 @@ mdb_y:          resd 1
 mdb_z:          resd 1
 rd_left:        resd 1
 rd_i:           resd 1
+rd_scan:        resd 1
+rd_seen:        resd 1
 ; ---- caves / village (round 5) ----
 cv_xc:          resd 1
 cv_zc:          resd 1
@@ -845,6 +847,11 @@ r_i:            resd 1
 r_end:          resd 1
 r_ci:           resd 1
 r_count:        resd 1
+r_wi:           resd 1
+wlist_n:        resd 1
+axis_full:      resd 9
+axis_half:      resd 9
+face_ctor_tab:  resd 6 * 9
 fb_faceptr:     resd 1
 fb_dir:         resd 1
 fb_v:           resd 3
@@ -1000,3 +1007,5 @@ alignb 16
 zbuf:           resd RENDER_W * RENDER_H
 alignb 16
 fb_half:        resd RENDER_W * RENDER_H  ; 3D scene buffer (upscaled 2x to the display page)
+alignb 16
+wlist:          resd WLIST_MAX           ; water face indices gathered during solid pass

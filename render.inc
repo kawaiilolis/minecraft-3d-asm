@@ -193,17 +193,31 @@ E_SIZE      equ 40
 %endmacro
 
 ; ---------------- project camera vertex macro ----------------
-; ESI = camera vertex, EDI = projected vertex. Clobbers eax, ebx, edx.
+; ESI = camera vertex, EDI = projected vertex. Clobbers eax, ebx, ecx, edx.
+; One unsigned div yields iz8 = 2^40/z (16.16 inverse depth + 8 fractional
+; bits, used for both the z-buffer and the screen projection):
+;   sx = HALF_W + ((cx * iz8) >> 16)   sy = HALF_H - ((cy * iz8) >> 16)
 %macro PROJ_VERT 0
+    ; iz8 = 2^40 / z  (2^40 = 256 * 2^32; z >= NEAR_Z so quotient < 2^27)
+    mov edx, 256
+    xor eax, eax
+    div dword [esi+8]
+    mov [edi+8], eax
     ; sx
     mov eax, [esi]
-    cdq
-    shld edx, eax, 16
-    shl eax, 16
-    idiv dword [esi+8]
-    mov ebx, RENDER_FOCAL
-    imul ebx
+    imul dword [edi+8]
+    mov ecx, edx
+    sar ecx, 16
     shrd eax, edx, 16
+    mov edx, eax
+    sar edx, 31
+    cmp ecx, edx
+    je %%sx_ok
+    mov eax, 0x30000000
+    test ecx, ecx
+    jns %%sx_ok
+    neg eax
+%%sx_ok:
     add eax, RENDER_HALF_W * 65536
     cmp eax, CLAMP_SX
     jle %%xlo
@@ -216,13 +230,19 @@ E_SIZE      equ 40
     mov [edi], eax
     ; sy
     mov eax, [esi+4]
-    cdq
-    shld edx, eax, 16
-    shl eax, 16
-    idiv dword [esi+8]
-    mov ebx, RENDER_FOCAL
-    imul ebx
+    imul dword [edi+8]
+    mov ecx, edx
+    sar ecx, 16
     shrd eax, edx, 16
+    mov edx, eax
+    sar edx, 31
+    cmp ecx, edx
+    je %%sy_ok
+    mov eax, 0x30000000
+    test ecx, ecx
+    jns %%sy_ok
+    neg eax
+%%sy_ok:
     mov ebx, RENDER_HALF_H * 65536
     sub ebx, eax
     mov eax, ebx
@@ -235,11 +255,6 @@ E_SIZE      equ 40
     mov eax, -CLAMP_SX
 %%yok:
     mov [edi+4], eax
-    ; iz = 2^32 / z
-    mov edx, 1
-    xor eax, eax
-    div dword [esi+8]
-    mov [edi+8], eax
     ; u, v
     mov eax, [esi+12]
     mov [edi+12], eax
@@ -379,10 +394,22 @@ E_SIZE      equ 40
     mov eax, [ei_v]
     mov [e2v], eax
 
-    ; edges of a triangle never cross inside a segment: order once (e1 = left)
+    ; edges of a triangle never cross inside a segment: order once (e1 = left).
+    ; Both edges can meet exactly on the first scanline center at the shared
+    ; apex (e1x == e2x, e.g. a vertex y sitting right on a row center): break
+    ; the tie by slope so e1 is the edge with the smaller x on all later rows.
+    ; Without this, e1/e2 stay swapped and every row is rejected (x1 < x0),
+    ; leaving a see-through triangular hole in the face.
     mov eax, [e1x]
     cmp eax, [e2x]
+    jl %%ordered
+    jg %%swap
+    mov ebx, [seg_e1]
+    mov ecx, [seg_e2]
+    mov edx, [ebx+E_DX]
+    cmp edx, [ecx+E_DX]
     jle %%ordered
+%%swap:
     mov eax, [seg_e1]
     mov ebx, [seg_e2]
     mov [seg_e1], ebx
@@ -952,7 +979,97 @@ SLOPE_X16   equ 0x10000                 ; tan(HFOV/2)  (512/512)
 SLOPE_Y16   equ 0x0C000                 ; tan(VFOV/2)  (384/512)
 LAT_MARGIN  equ 0x1999A                 ; 1.6 blocks
 
+; ---------------- per-frame face corner constructor tables ----------------
+; Corners of an axis-aligned face = camera-space face center + offsets from
+; precomputed per-direction vectors (see face_ctor_desc in data.inc), which
+; removes 12 DOT3 products per drawn face.
+build_face_ctors:
+    ; world axis columns in camera space: X=(rx,ux,fx) Y=(ry,uy,fy) Z=(rz,uz,fz)
+    mov eax, [cam_rx]
+    mov [axis_full+0], eax
+    mov eax, [cam_ux]
+    mov [axis_full+4], eax
+    mov eax, [cam_fx]
+    mov [axis_full+8], eax
+    mov eax, [cam_ry]
+    mov [axis_full+12], eax
+    mov eax, [cam_uy]
+    mov [axis_full+16], eax
+    mov eax, [cam_fy]
+    mov [axis_full+20], eax
+    mov eax, [cam_rz]
+    mov [axis_full+24], eax
+    mov eax, [cam_uz]
+    mov [axis_full+28], eax
+    mov eax, [cam_fz]
+    mov [axis_full+32], eax
+    xor ecx, ecx
+.bhalf:
+    mov eax, [axis_full + ecx*4]
+    sar eax, 1
+    mov [axis_half + ecx*4], eax
+    inc ecx
+    cmp ecx, 9
+    jl .bhalf
+    xor ebp, ebp
+.bdir:
+    mov esi, ebp
+    shl esi, 3
+    add esi, face_ctor_desc
+    imul edi, ebp, 36
+    add edi, face_ctor_tab
+    xor ecx, ecx
+.bc0:
+    movzx eax, byte [esi+0]         ; a1
+    imul eax, eax, 12
+    mov edx, [axis_half + eax + ecx*4]
+    cmp byte [esi+1], 0             ; s1
+    je .bc0a
+    neg edx
+.bc0a:
+    movzx eax, byte [esi+2]         ; a2
+    imul eax, eax, 12
+    mov eax, [axis_half + eax + ecx*4]
+    cmp byte [esi+3], 0             ; s2
+    je .bc0b
+    neg eax
+.bc0b:
+    add eax, edx
+    mov [edi + ecx*4], eax
+    inc ecx
+    cmp ecx, 3
+    jl .bc0
+    xor ecx, ecx
+.be1:
+    movzx eax, byte [esi+4]         ; e1 axis
+    imul eax, eax, 12
+    mov eax, [axis_full + eax + ecx*4]
+    cmp byte [esi+5], 0
+    je .be1a
+    neg eax
+.be1a:
+    mov [edi + 12 + ecx*4], eax
+    movzx eax, byte [esi+6]         ; e3 axis
+    imul eax, eax, 12
+    mov eax, [axis_full + eax + ecx*4]
+    cmp byte [esi+7], 0
+    je .be3a
+    neg eax
+.be3a:
+    mov [edi + 24 + ecx*4], eax
+    inc ecx
+    cmp ecx, 3
+    jl .be1
+    inc ebp
+    cmp ebp, 6
+    jl .bdir
+    ret
+
+; ---------------- render pass over faces ----------------
+; rt_pass = 0: solid + lava faces; water faces are queued into wlist.
+; rt_pass = 1: water faces only, iterating wlist (no second full scan).
 render_pass:
+    call build_face_ctors
     mov eax, [player_x]
     mov [r_eye_x], eax
     mov eax, [player_y]
@@ -960,6 +1077,9 @@ render_pass:
     mov [r_eye_y], eax
     mov eax, [player_z]
     mov [r_eye_z], eax
+    cmp byte [rt_pass], 0
+    jne .water_start
+    mov dword [wlist_n], 0
     mov dword [r_ci], 0
 .chunk:
     mov eax, [r_ci]
@@ -1036,19 +1156,31 @@ render_pass:
     add eax, face_buf
     mov [fb_faceptr], eax
     movzx edx, byte [eax+F_BLK]
-    cmp byte [rt_pass], 0
-    jne .want_water
     cmp edx, BLK_WATER
-    je .next_face
+    je .queue_water
     cmp edx, BLK_WFLOW
-    jae .next_face
-    jmp .blk_ok
-.want_water:
-    cmp edx, BLK_WATER
-    je .blk_ok
-    cmp edx, BLK_WFLOW
-    jb .next_face
-.blk_ok:
+    jb .face_have_ptr
+.queue_water:
+    ; remember water face for the water pass (solid pass still has the
+    ; chunk frustum cull applied, so the set matches the old second scan)
+    mov edx, [wlist_n]
+    cmp edx, WLIST_MAX
+    jge .next_face
+    mov ecx, [r_i]
+    mov [wlist + edx*4], ecx
+    inc dword [wlist_n]
+    jmp .next_face
+.water_start:
+    mov dword [r_wi], 0
+.wl_loop:
+    mov eax, [r_wi]
+    cmp eax, [wlist_n]
+    jge .done
+    mov eax, [wlist + eax*4]
+    imul eax, eax, FACE_SIZE
+    add eax, face_buf
+    mov [fb_faceptr], eax
+.face_have_ptr:
     ; direction
     movzx ecx, byte [eax+F_DIR]
     mov [fb_dir], ecx
@@ -1158,67 +1290,65 @@ render_pass:
     mov [rt_tex], eax
 
     ; ---- transform 4 corners to camera-space clip_in ----
-    mov dword [fb_c], 0
-.corner:
-    mov eax, [fb_c]
+    ; Face center camera coords are already in fb_ccx/ccy/ccz; corners come
+    ; from the per-frame offset table (c0, c0+e1, c0+e1+e3, c0+e3).
     mov ecx, [fb_dir]
-    shl ecx, 2
-    add ecx, eax
-    shl ecx, 3
+    imul ebp, ecx, 36
+    add ebp, face_ctor_tab
+    mov eax, [fb_ccx]
+    add eax, [ebp+0]
+    mov [clip_in+0], eax
+    mov eax, [fb_ccy]
+    add eax, [ebp+4]
+    mov [clip_in+4], eax
+    mov eax, [fb_ccz]
+    add eax, [ebp+8]
+    mov [clip_in+8], eax
+    ; c1 = c0 + e1
+    mov eax, [clip_in+0]
+    add eax, [ebp+12]
+    mov [clip_in+20], eax
+    mov eax, [clip_in+4]
+    add eax, [ebp+16]
+    mov [clip_in+24], eax
+    mov eax, [clip_in+8]
+    add eax, [ebp+20]
+    mov [clip_in+28], eax
+    ; c3 = c0 + e3
+    mov eax, [clip_in+0]
+    add eax, [ebp+24]
+    mov [clip_in+60], eax
+    mov eax, [clip_in+4]
+    add eax, [ebp+28]
+    mov [clip_in+64], eax
+    mov eax, [clip_in+8]
+    add eax, [ebp+32]
+    mov [clip_in+68], eax
+    ; c2 = c1 + e3
+    mov eax, [clip_in+20]
+    add eax, [ebp+24]
+    mov [clip_in+40], eax
+    mov eax, [clip_in+24]
+    add eax, [ebp+28]
+    mov [clip_in+44], eax
+    mov eax, [clip_in+28]
+    add eax, [ebp+32]
+    mov [clip_in+48], eax
+    ; u, v (corner 0/1 -> 0/65536) from corner_tab bytes 3 and 4
+    shl ecx, 5                      ; dir * 4 corners * 8 bytes
     add ecx, corner_tab
-    mov [fb_cptr], ecx
-    mov ebx, [fb_faceptr]
-    ; world corner - eye
-    movzx edx, byte [ecx+0]
-    movzx esi, byte [ebx+F_X]
-    add esi, edx
-    shl esi, 16
-    sub esi, [r_eye_x]
-    mov [fb_v], esi
-    movzx edx, byte [ecx+1]
-    movzx esi, byte [ebx+F_Y]
-    add esi, edx
-    shl esi, 16
-    sub esi, [r_eye_y]
-    mov [fb_v+4], esi
-    movzx edx, byte [ecx+2]
-    movzx esi, byte [ebx+F_Z]
-    add esi, edx
-    shl esi, 16
-    sub esi, [r_eye_z]
-    mov [fb_v+8], esi
-    ; dst camera vertex
-    mov eax, [fb_c]
-    imul eax, eax, NV_SIZE
-    add eax, clip_in
-    mov [fb_cdst], eax
-    ; cx = V . R
-    mov esi, cam_R
-    mov edi, fb_v
-    DOT3
-    mov edi, [fb_cdst]
-    mov [edi], eax
-    mov esi, cam_U
-    mov edi, fb_v
-    DOT3
-    mov edi, [fb_cdst]
-    mov [edi+4], eax
-    mov esi, cam_F
-    mov edi, fb_v
-    DOT3
-    mov edi, [fb_cdst]
-    mov [edi+8], eax
-    ; u, v (corner 0/1 -> 0/65536)
-    mov eax, [fb_cptr]
-    movzx edx, byte [eax+3]
-    shl edx, 16
-    mov [edi+12], edx
-    movzx edx, byte [eax+4]
-    shl edx, 16
-    mov [edi+16], edx
-    inc dword [fb_c]
-    cmp dword [fb_c], 4
-    jl .corner
+    xor ebx, ebx
+.uv_c:
+    movzx eax, byte [ecx+3]
+    shl eax, 16
+    mov [clip_in + ebx + 12], eax
+    movzx eax, byte [ecx+4]
+    shl eax, 16
+    mov [clip_in + ebx + 16], eax
+    add ecx, 8
+    add ebx, NV_SIZE
+    cmp ebx, 4 * NV_SIZE
+    jl .uv_c
 
     ; ---- near clip (fast path: all corners in front) ----
     cmp dword [clip_in+8], NEAR_Z
@@ -1355,8 +1485,13 @@ render_pass:
     inc dword [fb_c]
     jmp .tri
 .next_face:
+    cmp byte [rt_pass], 0
+    jne .wl_next
     inc dword [r_i]
     jmp .face
+.wl_next:
+    inc dword [r_wi]
+    jmp .wl_loop
 .next_chunk:
     inc dword [r_ci]
     jmp .chunk
