@@ -110,7 +110,7 @@ main_loop:
     mov eax, [ticks]
     mov ebx, [last_ticks]
     sub eax, ebx
-    cmp eax, 3                     ; cap at ~33 fps (3 ticks): smooth, low CPU, no busy flipping
+    cmp eax, 2                     ; cap at ~50 fps (2 ticks): smooth, low CPU, no busy flipping
     jl main_idle
     mov ecx, eax
     cmp ecx, 10
@@ -776,6 +776,12 @@ rm_sw:          resd 1
 rm_swd:         resd 1
 rm_swx:         resd 1
 rm_swz:         resd 1
+rm_ccx:         resd 1
+rm_ccy:         resd 1
+rm_ccz:         resd 1
+rm_ax:          resd 3
+rm_ay:          resd 3
+rm_az:          resd 3
 at2_x:          resd 1
 at2_y:          resd 1
 at2_z:          resd 1
@@ -881,6 +887,7 @@ seg_e1:         resd 1
 seg_e2:         resd 1
 seg_y:          resd 1
 seg_yc:         resd 1
+s_rowbase:      resd 1
 ei_x:           resd 1
 ei_iz:          resd 1
 ei_u:           resd 1

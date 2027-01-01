@@ -57,13 +57,14 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 - Đập/đặt khối bằng raycast DDA (tầm với 6 khối), raycast mob (50 mẫu), wireframe khối đang nhắm, hotbar 9 ô, HUD (FPS, tọa độ, số mặt, tên khối/item + công dụng, mode WALK/FLY/SWIM).
 - New World sinh lại địa hình + tìm điểm spawn thoáng (tránh cây trong bán kính 2).
 - Triple buffering 3 trang 3MB (9MB/16MB VRAM): VBE virtual height = 2304, `Y_OFFSET` = 0/768/1536; luôn vẽ vào trang kế tiếp trang đang hiển thị, flip sau khi vẽ xong → không nháy hình, không xé hình kể cả khi khung hình rất nhẹ (ngoài rìa map).
-- Giới hạn ~33 fps (tối thiểu 3 tick PIT = 30 ms mỗi khung) để đồng bộ nhịp quét màn hình, giảm CPU.
+- Giới hạn ~50 fps (tối thiểu 2 tick PIT = 20 ms mỗi khung) để đồng bộ nhịp quét màn hình, giảm CPU.
 - Font 8×16 bitmap sạch, 95 glyph ASCII 32..126; menu chỉ vẽ lại khi lựa chọn đổi, `keys_press` được xóa khi mở/thoát menu.
 - **Render nửa độ phân giải**: scene 3D vẽ vào `fb_half` 512×384 (z-buffer 512×384), sau đó phóng 2× lên trang hiển thị 1024×768 bằng SSE2 (`punpckldq`/`punpckhdq`); particle (kiểm tra z-buffer), HUD, hotbar, crosshair, menu và khối cầm tay vẫn vẽ full-res.
-- **Tăng tốc raster**: bảng tra màu `lut_pal` (1.5 MB: 48 hàng palette × 32 tile × 256 texel, 24 vật liệu × 10 shade) để inner loop chỉ còn 1 lệnh `mov eax,[ebp+eax*4]`; edge setup dùng 1 phép chia nghịch đảo + 4 imul/shrd; fast path bỏ clip khi cả 4 đỉnh đã ở trước near plane; fan tam giác dùng con trỏ đỉnh, rasterizer inline trong vòng lặp mặt (không call/pushad).
+- **Tăng tốc raster (round 8)**: bảng tra màu `lut_pal` (1.5 MB: 48 hàng palette × 32 tile × 256 texel, 24 vật liệu × 10 shade) để inner loop chỉ còn 1 lệnh `mov eax,[ebp+eax*4]`; z-buffer lưu `iz8 = 2^40/z` (16.16 + 8 bit lẻ) tính bằng 1 phép chia trong `PROJ_VERT`; fast path bỏ clip khi cả 4 đỉnh đã ở trước near plane; fan tam giác dùng con trỏ đỉnh, rasterizer inline trong vòng lặp mặt (không call/pushad); **edge walker SSE2**: trạng thái 2 cạnh (x, iz, u, v) đóng gói trong `xmm4/xmm5`, mỗi dòng chỉ `paddd` theo bước dốc `xmm6/xmm7`; dốc ngang affine tính 1 lần cho cả mặt; **danh sách mặt nước** `wlist` (thu trong pass khối, pass nước chỉ duyệt danh sách); **bảng góc mặt** dựng 1 lần/khung (`face_ctor_tab`); backface test trực tiếp bằng mặt phẳng (mắt phải ở phía ngoài mặt) trước khi tính tâm; cull theo trục F (xa/gần) trước 2 phép dot R/U; chunk bị loại theo F trước khi tính R/U; `render_mobs` tính trước tâm + nửa trục hộp theo camera basis (18 imul/hộp) và đường trung bình z nhanh; dirty rebuild quay vòng (`rebuild_dirty_step`); `glyph_blit` fast path scale 1/2.
+- **Ổn định hình ảnh (round 8)**: sửa hẳn lỗi "nhìn xuyên map / mảnh thủy tinh vỡ" khi đi loanh quanh: thứ tự cạnh trong `SCAN_SEG` có tie-break theo độ dốc (không còn span đảo/âm khi 2 cạnh giao nhau tại đỉnh hoặc dốc bằng nhau), z-buffer 8 bit lẻ + clamp tọa độ màn hình hết tranh chấp depth ở xa; kiểm chứng 24 pose ngẫu nhiên quanh map: 0 lỗ thủng bầu trời.
 - **Chunk culling**: mặt khối lưu theo 4096 chunk 8×16×8 (`NCX=32, NCY=4, NCZ=32`), render duyệt từng chunk và loại cả chunk ngoài tầm nhìn/phía sau camera.
 - **Chuột IntelliMouse**: PS/2 sample rate 200, gói 4 byte (`mouse_len=4`), đọc nút giữa + wheel 4-bit (wheel-up = +1).
-- Hiệu năng trên QEMU TCG (1024×768): spawn ~33 fps (chạm trần 33 fps; trước tối ưu ~6–8 fps), nhìn xuống/nhìn trời ~34 fps.
+- Hiệu năng trên QEMU TCG (1024×768, trần 50 fps): spawn ~30 fps, nhìn trời ~45–48 fps, nhìn xuống ~27 fps, nhìn mặt đất thấp ~23 fps, nhìn mặt nước ~26 fps (trước tối ưu ~6–8 fps).
 
 ## Cấu trúc source
 
@@ -103,6 +104,7 @@ Bấm `Ctrl+Alt+G` để thả chuột về Windows.
 - Bầu trời: `build_sky_img` chạy 1 lần lúc boot, điền `sky_img` 512×384 (786 KB trong BSS) bằng gradient 3 điểm + mây 2 octave value-noise (lưới 32×16 và 16×8, hòa 3:1), dải mây mờ dần ở mép trên/dưới; mỗi khung `clear_sky` chỉ `rep movsd` toàn ảnh. Mặt trời là 3 vòng: đĩa 12 px, corona ấm tới bán kính 37, halo bậc hai (bình phương khoảng cách) tới bán kính 62.
 - Toàn bộ scene/UI là tiếng Anh ASCII 32..126 (font 8×16 trong `font8x16.inc`).
 - Triple buffer: VBE virtual height = 2304 (3 trang 768 dòng); `fb_page` = trang đang hiển thị, `lfb_base` luôn trỏ vào trang tiếp theo (không bao giờ là trang đang hiển thị hay trang vừa bị thay); `fb_flip()` ghi `VBE_DISPI_INDEX_Y_OFFSET` = `fb_page*768`, đổi `lfb_base` sang trang kế tiếp và chạm 1 pixel trang đang hiển thị để QEMU vẽ lại; menu chỉ vẽ lại khi lựa chọn đổi.
-- Vòng lặp chính: chỉ render khi `ticks - last_ticks >= 3` (PIT 100Hz → tối đa ~33 fps); lúc nhàn (`main_idle`) dùng HLT cho CPU nghỉ.
+- Vòng lặp chính: chỉ render khi `ticks - last_ticks >= 2` (PIT 100Hz → tối đa ~50 fps); lúc nhàn (`main_idle`) dùng HLT cho CPU nghỉ.
+- Z-buffer (round 8): `zbuf` lưu `iz8 = 2^40 / z` (số nguyên 32-bit, càng gần càng lớn) thay cho float; so sánh `jle` có dấu; `NEAR_Z=10485` → `iz8` tối đa ≈ 104.86M < 2^27. `SCAN_SEG` bước dòng bằng XMM (`xmm4/5` = e1/e2 `(x, iz, u, v)`, `xmm6/7` = bước dốc), span rộng clamp `CLAMP_SX`.
 - Chuột PS/2: đọc đủ delta 9-bit có dấu (byte 1/2 + bit dấu `0x10`/`0x20` trong byte 0), không bỏ packet overflow; độ nhạy 40 đơn vị/góc.
 - Nước: khi ở trong nước, Space đặt `vy=2600` nếu đầu còn chìm; khi đầu đã trên mặt nước đặt `vy=7200` (apex ~2.1 block) để trồi lên bờ 1 block.

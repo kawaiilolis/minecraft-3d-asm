@@ -1000,6 +1000,85 @@ render_mobs:
     add [rm_z0], eax
     add [rm_z1], eax
 .sw_grp_done:
+    ; ---- precompute camera-space box center + half-axis vectors ----
+    ; Boxes are world-axis-aligned AABBs, so every face corner is
+    ; center +/- half-extent along X/Y/Z in camera space: 18 imul per box
+    ; instead of 12 DOT3 (36 imul) per visible face.
+    mov eax, [rm_x0]
+    add eax, [rm_x1]
+    sar eax, 1
+    sub eax, [r_eye_x]
+    mov [fb_v], eax
+    mov eax, [rm_y0]
+    add eax, [rm_y1]
+    sar eax, 1
+    sub eax, [r_eye_y]
+    mov [fb_v+4], eax
+    mov eax, [rm_z0]
+    add eax, [rm_z1]
+    sar eax, 1
+    sub eax, [r_eye_z]
+    mov [fb_v+8], eax
+    mov esi, cam_R
+    mov edi, fb_v
+    DOT3
+    mov [rm_ccx], eax
+    mov esi, cam_U
+    mov edi, fb_v
+    DOT3
+    mov [rm_ccy], eax
+    mov esi, cam_F
+    mov edi, fb_v
+    DOT3
+    mov [rm_ccz], eax
+    ; X half-axis: world X axis in camera space = (cam_rx, cam_ux, cam_fx)
+    mov ebx, [rm_x1]
+    sub ebx, [rm_x0]
+    sar ebx, 1
+    mov eax, [cam_rx]
+    imul ebx
+    shrd eax, edx, 16
+    mov [rm_ax], eax
+    mov eax, [cam_ux]
+    imul ebx
+    shrd eax, edx, 16
+    mov [rm_ax+4], eax
+    mov eax, [cam_fx]
+    imul ebx
+    shrd eax, edx, 16
+    mov [rm_ax+8], eax
+    ; Y half-axis: (cam_ry, cam_uy, cam_fy)
+    mov ebx, [rm_y1]
+    sub ebx, [rm_y0]
+    sar ebx, 1
+    mov eax, [cam_ry]
+    imul ebx
+    shrd eax, edx, 16
+    mov [rm_ay], eax
+    mov eax, [cam_uy]
+    imul ebx
+    shrd eax, edx, 16
+    mov [rm_ay+4], eax
+    mov eax, [cam_fy]
+    imul ebx
+    shrd eax, edx, 16
+    mov [rm_ay+8], eax
+    ; Z half-axis: (cam_rz, cam_uz, cam_fz)
+    mov ebx, [rm_z1]
+    sub ebx, [rm_z0]
+    sar ebx, 1
+    mov eax, [cam_rz]
+    imul ebx
+    shrd eax, edx, 16
+    mov [rm_az], eax
+    mov eax, [cam_uz]
+    imul ebx
+    shrd eax, edx, 16
+    mov [rm_az+4], eax
+    mov eax, [cam_fz]
+    imul ebx
+    shrd eax, edx, 16
+    mov [rm_az+8], eax
     mov dword [rm_dir], 0
 .dir_loop:
     ; axis-aligned face backface cull against eye
@@ -1043,7 +1122,7 @@ render_mobs:
     cmp ecx, [r_eye_z]
     jle .next_dir
 .vis_ok:
-    ; transform 4 corners to camera space
+    ; build 4 camera-space corners = center +/- axis half-vectors
     mov dword [rm_c], 0
 .corner:
     mov eax, [rm_c]
@@ -1052,57 +1131,50 @@ render_mobs:
     add ecx, eax
     shl ecx, 3
     add ecx, corner_tab
-    movzx edx, byte [ecx+0]
-    test edx, edx
-    jz .cx0
-    mov edx, [rm_x1]
-    jmp .cxs
+    mov eax, [rm_ccx]
+    mov ebx, [rm_ccy]
+    mov edx, [rm_ccz]
+    cmp byte [ecx+0], 0
+    je .cx0
+    add eax, [rm_ax]
+    add ebx, [rm_ax+4]
+    add edx, [rm_ax+8]
+    jmp .cx1
 .cx0:
-    mov edx, [rm_x0]
-.cxs:
-    sub edx, [r_eye_x]
-    mov [fb_v], edx
-    movzx edx, byte [ecx+1]
-    test edx, edx
-    jz .cy0
-    mov edx, [rm_y1]
-    jmp .cys
+    sub eax, [rm_ax]
+    sub ebx, [rm_ax+4]
+    sub edx, [rm_ax+8]
+.cx1:
+    cmp byte [ecx+1], 0
+    je .cy0
+    add eax, [rm_ay]
+    add ebx, [rm_ay+4]
+    add edx, [rm_ay+8]
+    jmp .cy1
 .cy0:
-    mov edx, [rm_y0]
-.cys:
-    sub edx, [r_eye_y]
-    mov [fb_v+4], edx
-    movzx edx, byte [ecx+2]
-    test edx, edx
-    jz .cz0
-    mov edx, [rm_z1]
-    jmp .czs
+    sub eax, [rm_ay]
+    sub ebx, [rm_ay+4]
+    sub edx, [rm_ay+8]
+.cy1:
+    cmp byte [ecx+2], 0
+    je .cz0
+    add eax, [rm_az]
+    add ebx, [rm_az+4]
+    add edx, [rm_az+8]
+    jmp .cz1
 .cz0:
-    mov edx, [rm_z0]
-.czs:
-    sub edx, [r_eye_z]
-    mov [fb_v+8], edx
-    mov eax, [rm_c]
-    imul eax, eax, NV_SIZE
-    add eax, clip_in
-    mov [fb_cdst], eax
-    mov esi, cam_R
-    mov edi, fb_v
-    DOT3
-    mov edi, [fb_cdst]
-    mov [edi], eax
-    mov esi, cam_U
-    mov edi, fb_v
-    DOT3
-    mov edi, [fb_cdst]
-    mov [edi+4], eax
-    mov esi, cam_F
-    mov edi, fb_v
-    DOT3
-    mov edi, [fb_cdst]
-    mov [edi+8], eax
-    mov dword [edi+12], 0
-    mov dword [edi+16], 0
+    sub eax, [rm_az]
+    sub ebx, [rm_az+4]
+    sub edx, [rm_az+8]
+.cz1:
+    mov esi, [rm_c]
+    imul esi, esi, NV_SIZE
+    add esi, clip_in
+    mov [esi], eax
+    mov [esi+4], ebx
+    mov [esi+8], edx
+    mov dword [esi+12], 0
+    mov dword [esi+16], 0
     inc dword [rm_c]
     cmp dword [rm_c], 4
     jl .corner
@@ -1163,10 +1235,17 @@ render_mobs:
     inc ecx
     cmp ecx, [clip_n]
     jl .zsum
+    cmp dword [clip_n], 4
+    jne .zdiv
+    sar ebx, 2
+    mov [rm_fz], ebx
+    jmp .zdone
+.zdiv:
     mov eax, ebx
     cdq
     idiv dword [clip_n]
     mov [rm_fz], eax
+.zdone:
     ; per-face color -> single texel LUT
     mov eax, [rm_col]
     mov ebx, [rm_dir]

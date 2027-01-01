@@ -431,45 +431,12 @@ E_SIZE      equ 40
     mov [e1v], ebx
     mov [e2v], eax
 %%ordered:
-    mov eax, [seg_ys]
-    mov [seg_y], eax
-%%row:
-    mov eax, [seg_y]
-    cmp eax, [seg_ye]
-    jge %%ret
-    ; span x0..x1 (e1 left, e2 right)
-    mov eax, [e1x]
-    add eax, 32767
-    sar eax, 16
-    test eax, eax
-    jns %%x0ok
-    xor eax, eax
-%%x0ok:
-    mov [sx0], eax
-    cmp eax, RENDER_W
-    jge %%advrow
-    mov ebx, [e2x]
-    add ebx, 32767
-    sar ebx, 16
-    cmp ebx, RENDER_W
-    jle %%x1ok
-    mov ebx, RENDER_W
-%%x1ok:
-    cmp ebx, eax
-    jle %%advrow
-    mov [sx1], ebx
-
-    ; denom in ecx, dxc = center(x0) - lx
-    mov ecx, [e2x]
-    sub ecx, [e1x]
-    shl eax, 16
-    add eax, 32768
-    sub eax, [e1x]
-    mov [dxc], eax
-
-    ; interpolation slopes are constant per triangle: compute on first span
+    ; horizontal interpolation slopes are constant for an affine face: compute
+    ; once per face from the first scanline's edge pair (not per row).
     cmp dword [tri_slopes], 0
     jne %%slopes_ok
+    mov ecx, [e2x]
+    sub ecx, [e1x]
     cmp ecx, 32768
     jle %%slopes_slow
     ; fast reciprocal: R46 = floor(2^46 / spanwidth)
@@ -513,6 +480,50 @@ E_SIZE      equ 40
     mov [s_v], eax                  ; v scaled >>4 (texel in bits 8..11)
     mov dword [tri_slopes], 1
 %%slopes_ok:
+    ; edge walker state packed in XMM registers (x, iz, u, v = 4 dwords) so
+    ; advancing both edges is 2 paddd instead of 8 load/add/store pairs.
+    movdqu xmm4, [e1x]
+    movdqu xmm5, [e2x]
+    mov esi, [seg_e1]
+    movdqu xmm6, [esi+E_DX]
+    mov esi, [seg_e2]
+    movdqu xmm7, [esi+E_DX]
+    mov eax, [seg_ys]
+    mov [seg_y], eax
+    imul eax, eax, RENDER_W
+    mov [s_rowbase], eax
+%%row:
+    mov eax, [seg_y]
+    cmp eax, [seg_ye]
+    jge %%ret
+    ; span x0..x1 (e1 left, e2 right)
+    mov eax, [e1x]
+    add eax, 32767
+    sar eax, 16
+    test eax, eax
+    jns %%x0ok
+    xor eax, eax
+%%x0ok:
+    mov [sx0], eax
+    cmp eax, RENDER_W
+    jge %%advrow
+    mov ebx, [e2x]
+    add ebx, 32767
+    sar ebx, 16
+    cmp ebx, RENDER_W
+    jle %%x1ok
+    mov ebx, RENDER_W
+%%x1ok:
+    cmp ebx, eax
+    jle %%advrow
+    mov [sx1], ebx
+
+    ; dxc = center(x0) - lx
+    shl eax, 16
+    add eax, 32768
+    sub eax, [e1x]
+    mov [dxc], eax
+
     ; values at first pixel center of the span
     mov eax, [s_iz]
     imul dword [dxc]
@@ -533,14 +544,12 @@ E_SIZE      equ 40
 
     ; pixel pointers
     mov ebp, [rt_tex]
-    mov eax, [seg_y]
-    imul eax, eax, RENDER_W
+    mov eax, [s_rowbase]
     add eax, [sx0]
+    shl eax, 2
     mov edi, eax
-    shl edi, 2
     add edi, zbuf
     mov esi, eax
-    shl esi, 2
     add esi, [lfb_base]
     mov ebx, [sx1]
     sub ebx, [sx0]
@@ -731,24 +740,11 @@ E_SIZE      equ 40
     dec dword [pix_cnt]
     jnz %%water_tail1
 %%advrow:
-    mov esi, [seg_e1]
-    mov eax, [esi+E_DX]
-    add [e1x], eax
-    mov eax, [esi+E_DIZ]
-    add [e1iz], eax
-    mov eax, [esi+E_DU]
-    add [e1u], eax
-    mov eax, [esi+E_DV]
-    add [e1v], eax
-    mov esi, [seg_e2]
-    mov eax, [esi+E_DX]
-    add [e2x], eax
-    mov eax, [esi+E_DIZ]
-    add [e2iz], eax
-    mov eax, [esi+E_DU]
-    add [e2u], eax
-    mov eax, [esi+E_DV]
-    add [e2v], eax
+    paddd xmm4, xmm6
+    paddd xmm5, xmm7
+    movdqu [e1x], xmm4
+    movdqu [e2x], xmm5
+    add dword [s_rowbase], RENDER_W
     inc dword [seg_y]
     jmp %%row
 %%ret:
@@ -1097,15 +1093,7 @@ render_pass:
     mov edx, [chunk_wz + eax*4]
     sub edx, [r_eye_z]
     mov [fb_v+8], edx
-    ; camera-space chunk center
-    mov esi, cam_R
-    mov edi, fb_v
-    DOT3
-    mov [fb_ccx], eax
-    mov esi, cam_U
-    mov edi, fb_v
-    DOT3
-    mov [fb_ccy], eax
+    ; camera-space F depth first: most chunks are behind the camera / too far
     mov esi, cam_F
     mov edi, fb_v
     DOT3
@@ -1115,6 +1103,15 @@ render_pass:
     cmp eax, CH_Z_FAR
     jg .next_chunk
     mov [fb_ccz], eax
+    mov esi, cam_R
+    mov edi, fb_v
+    DOT3
+    mov [fb_ccx], eax
+    mov esi, cam_U
+    mov edi, fb_v
+    DOT3
+    mov [fb_ccy], eax
+    mov eax, [fb_ccz]
     ; |ccz| in eax, save in ebp? use ebx
     mov ebx, eax
     sar ebx, 31
@@ -1184,6 +1181,22 @@ render_pass:
     ; direction
     movzx ecx, byte [eax+F_DIR]
     mov [fb_dir], ecx
+    ; direct backface cull: eye must lie on the outer side of the face plane
+    mov edx, ecx
+    shr edx, 1                      ; axis 0/1/2
+    movzx esi, byte [eax + edx + F_X]
+    shl esi, 16
+    mov edi, [r_eye_x + edx*4]
+    test ecx, 1
+    jnz .bf_neg
+    add esi, 65536                  ; +axis face plane at block + 1
+    cmp edi, esi
+    jle .next_face
+    jmp .bf_ok
+.bf_neg:
+    cmp edi, esi                    ; -axis face plane at block
+    jge .next_face
+.bf_ok:
     ; V = face center - eye
     imul eax, ecx, 12
     mov ebx, [fb_faceptr]
@@ -1206,28 +1219,7 @@ render_pass:
     sub esi, [r_eye_z]
     mov [fb_v+8], esi
 
-    ; backface cull
-    mov eax, ecx
-    shr eax, 1
-    mov esi, [fb_v + eax*4]
-    test ecx, 1
-    jnz .bf_odd
-    test esi, esi
-    jns .next_face
-    jmp .bf_ok
-.bf_odd:
-    test esi, esi
-    jle .next_face
-.bf_ok:
-    ; camera-space center: R, U, F
-    mov esi, cam_R
-    mov edi, fb_v
-    DOT3
-    mov [fb_ccx], eax
-    mov esi, cam_U
-    mov edi, fb_v
-    DOT3
-    mov [fb_ccy], eax
+    ; camera-space center: F depth first (cull far/behind before R,U dots)
     mov esi, cam_F
     mov edi, fb_v
     DOT3
@@ -1236,8 +1228,17 @@ render_pass:
     jl .next_face
     cmp eax, FOG_FULL_Z
     jge .next_face
+    mov esi, cam_R
+    mov edi, fb_v
+    DOT3
+    mov [fb_ccx], eax
+    mov esi, cam_U
+    mov edi, fb_v
+    DOT3
+    mov [fb_ccy], eax
 
     ; lateral cull X: |ccx| > ccz*SLOPE_X + 1.6 blocks
+    mov eax, [fb_ccz]
     mov esi, SLOPE_X16
     imul esi
     shrd eax, edx, 16
