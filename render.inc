@@ -652,10 +652,14 @@ E_SIZE      equ 40
     movzx eax, al
     mov eax, [ebp + eax*4]
     and eax, 0x00FEFEFE
-    shr eax, 1
-    and dword [esi], 0x00FEFEFE
-    shr dword [esi], 1
+    mov [rt_wtmp], eax
+    and dword [esi], 0x00FCFCFC
+    shr dword [esi], 2
     add [esi], eax
+    mov eax, [rt_wtmp]
+    and eax, 0x00FCFCFC
+    shr eax, 2
+    sub [esi], eax
 %%w0:
     add ecx, [s_u]
     add edx, [s_v]
@@ -669,10 +673,14 @@ E_SIZE      equ 40
     movzx eax, al
     mov eax, [ebp + eax*4]
     and eax, 0x00FEFEFE
-    shr eax, 1
-    and dword [esi+4], 0x00FEFEFE
-    shr dword [esi+4], 1
+    mov [rt_wtmp], eax
+    and dword [esi+4], 0x00FCFCFC
+    shr dword [esi+4], 2
     add [esi+4], eax
+    mov eax, [rt_wtmp]
+    and eax, 0x00FCFCFC
+    shr eax, 2
+    sub [esi+4], eax
 %%w1:
     add ecx, [s_u]
     add edx, [s_v]
@@ -686,10 +694,14 @@ E_SIZE      equ 40
     movzx eax, al
     mov eax, [ebp + eax*4]
     and eax, 0x00FEFEFE
-    shr eax, 1
-    and dword [esi+8], 0x00FEFEFE
-    shr dword [esi+8], 1
+    mov [rt_wtmp], eax
+    and dword [esi+8], 0x00FCFCFC
+    shr dword [esi+8], 2
     add [esi+8], eax
+    mov eax, [rt_wtmp]
+    and eax, 0x00FCFCFC
+    shr eax, 2
+    sub [esi+8], eax
 %%w2:
     add ecx, [s_u]
     add edx, [s_v]
@@ -703,10 +715,14 @@ E_SIZE      equ 40
     movzx eax, al
     mov eax, [ebp + eax*4]
     and eax, 0x00FEFEFE
-    shr eax, 1
-    and dword [esi+12], 0x00FEFEFE
-    shr dword [esi+12], 1
+    mov [rt_wtmp], eax
+    and dword [esi+12], 0x00FCFCFC
+    shr dword [esi+12], 2
     add [esi+12], eax
+    mov eax, [rt_wtmp]
+    and eax, 0x00FCFCFC
+    shr eax, 2
+    sub [esi+12], eax
 %%w3:
     add ecx, [s_u]
     add edx, [s_v]
@@ -727,10 +743,14 @@ E_SIZE      equ 40
     movzx eax, al
     mov eax, [ebp + eax*4]
     and eax, 0x00FEFEFE
-    shr eax, 1
-    and dword [esi], 0x00FEFEFE
-    shr dword [esi], 1
+    mov [rt_wtmp], eax
+    and dword [esi], 0x00FCFCFC
+    shr dword [esi], 2
     add [esi], eax
+    mov eax, [rt_wtmp]
+    and eax, 0x00FCFCFC
+    shr eax, 2
+    sub [esi], eax
 %%w_next:
     add edi, 4
     add esi, 4
@@ -1156,6 +1176,7 @@ render_pass:
     mov eax, [r_i]
     cmp eax, [r_end]
     jge .next_chunk
+    mov [fb_fidx], eax
     imul eax, eax, FACE_SIZE
     add eax, face_buf
     mov [fb_faceptr], eax
@@ -1181,6 +1202,7 @@ render_pass:
     cmp eax, [wlist_n]
     jge .done
     mov eax, [wlist + eax*4]
+    mov [fb_fidx], eax
     imul eax, eax, FACE_SIZE
     add eax, face_buf
     mov [fb_faceptr], eax
@@ -1368,71 +1390,48 @@ render_pass:
     cmp ebx, 4 * NV_SIZE
     jl .uv_c
 
-    ; ---- water surface height: lower top / raise step-face bottom along world Y ----
-    mov ebx, [fb_faceptr]
-    movzx eax, byte [ebx + F_HGT]
-    cmp eax, 16
-    jae .hgt_top_chk
-    mov ecx, 16
-    sub ecx, eax
-    shl ecx, 12                     ; dh = (1 - h/16) in 16.16 blocks
-    ; camera-space delta = -dh * (0, cam_uy, cam_fy)
-    mov eax, ecx
-    imul dword [cam_uy]
-    shrd eax, edx, 16
-    neg eax
-    mov [hgt_dy], eax
-    mov eax, ecx
-    imul dword [cam_fy]
-    shrd eax, edx, 16
-    neg eax
-    mov [hgt_dz], eax
-    mov edx, [fb_dir]
-    cmp edx, DIR_PY
-    je .hgt_top
-    cmp edx, DIR_NY
-    je .hgt_top_chk
-    ; side faces: top two corners (indices 0,1) get lowered
-    mov eax, [hgt_dy]
-    add [clip_in + 4], eax
-    mov eax, [hgt_dz]
-    add [clip_in + 8], eax
-    mov eax, [hgt_dy]
-    add [clip_in + 24], eax
-    mov eax, [hgt_dz]
-    add [clip_in + 28], eax
-    jmp .hgt_top_chk
-.hgt_top:
-    mov eax, [hgt_dy]
-    mov ecx, [hgt_dz]
-    add [clip_in + 4], eax
-    add [clip_in + 24], eax
-    add [clip_in + 44], eax
-    add [clip_in + 64], eax
-    add [clip_in + 8], ecx
-    add [clip_in + 28], ecx
-    add [clip_in + 48], ecx
-    add [clip_in + 68], ecx
-.hgt_top_chk:
-    movzx eax, byte [ebx + F_HGB]
-    test eax, eax
-    jz .hgt_done
-    shl eax, 12                     ; hb/16 in 16.16 blocks
-    mov ecx, eax
-    imul dword [cam_uy]
-    shrd eax, edx, 16
-    mov [hgb_dy], eax
-    mov eax, ecx
-    imul dword [cam_fy]
-    shrd eax, edx, 16
-    mov [hgb_dz], eax
-    ; side faces: bottom two corners (indices 2,3) get raised
-    mov eax, [hgb_dy]
-    mov ecx, [hgb_dz]
-    add [clip_in + 44], eax
-    add [clip_in + 64], eax
-    add [clip_in + 48], ecx
-    add [clip_in + 68], ecx
+    ; ---- water faces: lower each corner by its stored delta (1/128 block) ----
+    ; wcor_buf[face index] holds 4 deltas in corner_tab vertex order (top /
+    ; side-top corners only; zeros for base vertices). Camera-space delta for
+    ; world offset -d/128 along Y = -(d * cam_uy >> 7) on Y, same with cam_fy on Z.
+    cmp byte [rt_pass], 0
+    je .hgt_done
+    mov edx, [fb_fidx]
+    shl edx, 2
+    add edx, wcor_buf
+    ; side faces: crop texture V to [delta/128 .. 1] so low water shows a
+    ; thin slice of the flow texture instead of squashing the whole tile
+    mov ecx, [fb_dir]
+    cmp ecx, DIR_PY
+    je .wc_nouv
+    cmp ecx, DIR_NY
+    je .wc_nouv
+    movzx ecx, byte [edx]
+    shl ecx, 9
+    mov [clip_in + 16], ecx
+    movzx ecx, byte [edx+1]
+    shl ecx, 9
+    mov [clip_in + 36], ecx
+.wc_nouv:
+    xor eax, eax                    ; vertex byte offset into clip_in
+.wc_lp:
+    movzx ecx, byte [edx]
+    test ecx, ecx
+    jz .wc_next
+    imul ecx, dword [cam_uy]
+    sar ecx, 7
+    neg ecx
+    add [clip_in + eax + 4], ecx
+    movzx ecx, byte [edx]
+    imul ecx, dword [cam_fy]
+    sar ecx, 7
+    neg ecx
+    add [clip_in + eax + 8], ecx
+.wc_next:
+    inc edx
+    add eax, NV_SIZE
+    cmp eax, 4 * NV_SIZE
+    jl .wc_lp
 .hgt_done:
 
     ; ---- near clip (fast path: all corners in front) ----

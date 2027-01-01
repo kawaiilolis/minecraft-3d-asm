@@ -67,12 +67,12 @@ face_shade32:
 fog_w:
     dd 0, 6554, 13107, 20972, 29491, 38011, 47186, 65536
 
-; block/item -> tile lookup (ids 0..31; 25..27 = flowing water, 28..31 = item icons)
-block_tile_top: db 0, 3, 2, 0, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 10, 10, 10, 27, 28, 29, 30
-block_tile_side: db 0, 3, 2, 1, 6, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 10, 10, 10, 27, 28, 29, 30
-block_tile_bot: db 0, 3, 2, 2, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 10, 10, 10, 27, 28, 29, 30
-; block id -> material index (for debris particle colors; 25..27 flow water -> water mat)
-block_mat: db 0, 0, 1, 2, 3, 4, 5, 6, 9, 8, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 6, 6, 6
+; block/item -> tile lookup (ids 0..35; 25..31 = flowing water, 32..35 = item icons)
+block_tile_top: db 0, 3, 2, 0, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 10, 10, 10, 10, 10, 10, 10, 27, 28, 29, 30
+block_tile_side: db 0, 3, 2, 1, 6, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 10, 10, 10, 10, 10, 10, 10, 27, 28, 29, 30
+block_tile_bot: db 0, 3, 2, 2, 7, 8, 5, 10, 11, 4, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26, 10, 10, 10, 10, 10, 10, 10, 27, 28, 29, 30
+; block id -> material index (for debris particle colors; 25..31 flow water -> water mat)
+block_mat: db 0, 0, 1, 2, 3, 4, 5, 6, 9, 8, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 6, 6, 6, 6, 6, 6, 6, 0, 0, 0, 0
 
 ; material base RGB (24 materials)
 mat_rgb:
@@ -82,7 +82,7 @@ mat_rgb:
     db 106, 82, 50   ; 3 wood
     db  54,118, 40   ; 4 leaves
     db 220,208,158   ; 5 sand
-    db  50,108,216   ; 6 water
+    db  62,117,228   ; 6 water
     db 176,138, 86   ; 7 planks
     db 128,128,128   ; 8 cobble
     db  78, 78, 82   ; 9 bedrock
@@ -144,6 +144,10 @@ block_names:
     dd s_blk_water
     dd s_blk_water
     dd s_blk_water
+    dd s_blk_water
+    dd s_blk_water
+    dd s_blk_water
+    dd s_blk_water
     dd s_item_apple
     dd s_item_sword
     dd s_item_pearl
@@ -182,9 +186,9 @@ item_icon_bomb:
     db "................","...........ef...","..........e7e...",".........e77....","........77......",".....11111......","....11addd1.....","...11aaddddd1..."
     db "..11adddddddd1..","..1addddddddd1..","..1ddddddddddd1.","..1ddddddddddd1.","..1ddddddddddd1.","...1dddddddd1...","....1dddddd1....",".....111111....."
 
-; ---- water surface base heights (1/16 block) for flow ids 25..27 ----
-wh_base:
-    db 10, 12, 14
+; ---- water own heights (1/128 block) for flow ids 25..31 = amounts 1..7 ----
+wh_own:
+    db 14, 28, 43, 57, 71, 85, 100
 
 ; ---- item icon char -> item_pal index ('.' / unknown = 0 transparent) ----
 icon_idx_tab:

@@ -756,6 +756,217 @@ find_spawn:
     ret
 
 ; =====================================================================
+;  vanilla-style water surface heights (LiquidBlockRenderer algorithm)
+;   heights in 1/128 block: 0 air, -1 solid, flow amount k -> k*128/9,
+;   source -> 8*128/9 (~114), water with water above -> 128 (full)
+; =====================================================================
+
+; wh_get: EAX=x, EBX=y, ECX=z -> EAX = height (see above).
+; Clobbers EAX, ECX, EDX (preserves EBX, ESI, EDI, EBP).
+wh_get:
+    test eax, eax
+    js .solid
+    cmp eax, WORLD_X
+    jge .solid
+    test ecx, ecx
+    js .solid
+    cmp ecx, WORLD_Z
+    jge .solid
+    test ebx, ebx
+    js .solid
+    cmp ebx, WORLD_Y
+    jge .solid
+    mov edx, ecx
+    shl edx, 14
+    shl eax, 6
+    or edx, eax                    ; ((z*256 + x) * 64 + y) via or (y < 64)
+    or edx, ebx
+    movzx eax, byte [world + edx]
+    cmp eax, BLK_WATER
+    je .water
+    cmp eax, BLK_WFLOW
+    jae .water
+    test eax, eax
+    jnz .solid
+    xor eax, eax
+    ret
+.water:
+    cmp eax, BLK_WATER
+    je .src
+    sub eax, BLK_WFLOW
+    movzx eax, byte [wh_own + eax]
+    jmp .above
+.src:
+    mov eax, WH_SRC
+.above:
+    cmp ebx, WORLD_Y - 1
+    jge .done
+    movzx ecx, byte [world + edx + 1]
+    cmp ecx, BLK_WATER
+    je .full
+    cmp ecx, BLK_WFLOW
+    jb .done
+    cmp ecx, BLK_WFLOW + WFLOW_MAX - 1
+    ja .done
+.full:
+    mov eax, WH_FULL
+.done:
+    ret
+.solid:
+    mov eax, -1
+    ret
+
+; wh_add: EAX = height -> accumulate weighted height (>=0.8 weight 10,
+; >=0 weight 1, negative ignored). Clobbers EDX.
+wh_add:
+    cmp eax, WH_WGT_MIN
+    jl .light
+    imul edx, eax, 10
+    add [wh_sum], edx
+    add dword [wh_w], 10
+    ret
+.light:
+    test eax, eax
+    js .ign
+    add [wh_sum], eax
+    inc dword [wh_w]
+.ign:
+    ret
+
+; wh_corner_calc: EAX=cA, EDX=cB (adjacent cardinals), ECX=diag dx (+-1),
+; EDI=diag dz (+-1) -> EAX = corner height. Uses gw_xc/gw_yc/gw_zc.
+wh_corner_calc:
+    cmp eax, WH_FULL
+    jge .full
+    cmp edx, WH_FULL
+    jge .full
+    mov [wh_tmpa], eax
+    mov [wh_tmpb], edx
+    mov [wh_ddx], ecx
+    mov [wh_ddz], edi
+    mov dword [wh_sum], 0
+    mov dword [wh_w], 0
+    test eax, eax
+    jg .diag
+    test edx, edx
+    jle .nodiag
+.diag:
+    mov eax, [gw_xc]
+    add eax, [wh_ddx]
+    mov ecx, [gw_zc]
+    add ecx, [wh_ddz]
+    mov ebx, [gw_yc]
+    call wh_get
+    cmp eax, WH_FULL
+    jge .full
+    call wh_add
+.nodiag:
+    mov eax, [gw_whs]
+    call wh_add
+    mov eax, [wh_tmpa]
+    call wh_add
+    mov eax, [wh_tmpb]
+    call wh_add
+    mov eax, [wh_sum]
+    mov ecx, [wh_w]
+    mov edx, ecx
+    shr edx, 1
+    add eax, edx
+    xor edx, edx
+    div ecx
+    ret
+.full:
+    mov eax, WH_FULL
+    ret
+
+; water_corners: compute 4 corner heights + lowering deltas for the water
+; block at (gw_xc, gw_yc, gw_zc). Outputs gw_cnw/csw/cse/cne (heights) and
+; gw_dnw/dsw/dse/dne (deltas = 128 - height). Preserves all registers.
+water_corners:
+    pushad
+    mov eax, [gw_xc]
+    mov ebx, [gw_yc]
+    mov ecx, [gw_zc]
+    call wh_get
+    mov [gw_whs], eax
+    cmp eax, WH_FULL
+    jge .all_full
+    ; cardinal heights: W, E, N (-Z), S (+Z)
+    mov eax, [gw_xc]
+    dec eax
+    mov ebx, [gw_yc]
+    mov ecx, [gw_zc]
+    call wh_get
+    mov [gw_hw], eax
+    mov eax, [gw_xc]
+    inc eax
+    mov ebx, [gw_yc]
+    mov ecx, [gw_zc]
+    call wh_get
+    mov [gw_he], eax
+    mov eax, [gw_xc]
+    mov ebx, [gw_yc]
+    mov ecx, [gw_zc]
+    dec ecx
+    call wh_get
+    mov [gw_hno], eax
+    mov eax, [gw_xc]
+    mov ebx, [gw_yc]
+    mov ecx, [gw_zc]
+    inc ecx
+    call wh_get
+    mov [gw_hso], eax
+    ; NW corner: cardinals W, N; diagonal (-1,-1)
+    mov eax, [gw_hw]
+    mov edx, [gw_hno]
+    mov ecx, -1
+    mov edi, -1
+    call wh_corner_calc
+    mov [gw_cnw], eax
+    ; SW: W, S; diagonal (-1,+1)
+    mov eax, [gw_hw]
+    mov edx, [gw_hso]
+    mov ecx, -1
+    mov edi, 1
+    call wh_corner_calc
+    mov [gw_csw], eax
+    ; SE: E, S; diagonal (+1,+1)
+    mov eax, [gw_he]
+    mov edx, [gw_hso]
+    mov ecx, 1
+    mov edi, 1
+    call wh_corner_calc
+    mov [gw_cse], eax
+    ; NE: E, N; diagonal (+1,-1)
+    mov eax, [gw_he]
+    mov edx, [gw_hno]
+    mov ecx, 1
+    mov edi, -1
+    call wh_corner_calc
+    mov [gw_cne], eax
+    mov eax, WH_FULL
+    sub eax, [gw_cnw]
+    mov [gw_dnw], eax
+    mov eax, WH_FULL
+    sub eax, [gw_csw]
+    mov [gw_dsw], eax
+    mov eax, WH_FULL
+    sub eax, [gw_cse]
+    mov [gw_dse], eax
+    mov eax, WH_FULL
+    sub eax, [gw_cne]
+    mov [gw_dne], eax
+    popad
+    ret
+.all_full:
+    mov dword [gw_dnw], 0
+    mov dword [gw_dsw], 0
+    mov dword [gw_dse], 0
+    mov dword [gw_dne], 0
+    popad
+    ret
+
+; =====================================================================
 ;  face emit macros (used by build_faces_chunk below)
 ; =====================================================================
 
@@ -765,6 +976,9 @@ find_spawn:
     mov eax, [face_count]
     cmp eax, [gw_fend]
     jge %%full
+    mov edx, eax
+    shl edx, 2
+    add edx, wcor_buf
     mov edi, eax
     shl edi, 3
     add edi, face_buf
@@ -777,68 +991,68 @@ find_spawn:
     mov byte [edi + F_DIR], %1
     movzx eax, byte [%2 + ecx]
     mov [edi + F_TILE], al
-    mov eax, [gw_hgt]
-    mov [edi + F_HGT], al
-    mov eax, [gw_hgb]
-    mov [edi + F_HGB], al
+    mov byte [edi + F_HGT], 16
+    mov byte [edi + F_HGB], 0
+    ; water faces: store per-corner lowering deltas (1/128 block)
+    cmp cl, BLK_WATER
+    je %%wtr
+    cmp cl, BLK_WFLOW
+    jb %%done
+%%wtr:
+%if (%1 == DIR_PY)
+    mov eax, [gw_dnw]
+    mov [edx], al
+    mov eax, [gw_dsw]
+    mov [edx+1], al
+    mov eax, [gw_dse]
+    mov [edx+2], al
+    mov eax, [gw_dne]
+    mov [edx+3], al
+%elif (%1 == DIR_NY)
+    mov dword [edx], 0
+%elif (%1 == DIR_PX)
+    mov eax, [gw_dne]
+    mov [edx], al
+    mov eax, [gw_dse]
+    mov [edx+1], al
+%elif (%1 == DIR_NX)
+    mov eax, [gw_dsw]
+    mov [edx], al
+    mov eax, [gw_dnw]
+    mov [edx+1], al
+%elif (%1 == DIR_PZ)
+    mov eax, [gw_dsw]
+    mov [edx], al
+    mov eax, [gw_dse]
+    mov [edx+1], al
+%else
+    mov eax, [gw_dne]
+    mov [edx], al
+    mov eax, [gw_dnw]
+    mov [edx+1], al
+%endif
+%%done:
     inc dword [face_count]
 %%full:
 %endmacro
 
-; EDI = neighbor block, %3 = neighbor cell pointer (side dirs only).
+; EDI = neighbor block.
 ; Solid/lava: visible vs air or water-like;
-; water-like (7, 25..27): visible vs air only, plus a side step face when
-; the neighboring water column is lower (surface flow heights).
-%macro FACE_CHK 3
+; water-like (7, 25..31): visible vs air only (vanilla: no faces between
+; water cells, no faces against solid blocks; the smooth top surface comes
+; from per-corner heights).
+%macro FACE_CHK 2
     test edi, edi
     jz %%emit
     cmp ecx, BLK_WATER
-    je %%cur_water
+    je %%skip
     cmp ecx, BLK_WFLOW
-    jae %%cur_water
+    jae %%skip
     cmp edi, BLK_WATER
     je %%emit
     cmp edi, BLK_WFLOW
     jae %%emit
     jmp %%skip
-%%cur_water:
-    cmp edi, BLK_WATER
-    je %%both_water
-    cmp edi, BLK_WFLOW
-    jb %%skip
-%%both_water:
-%if (%1 == DIR_PY) || (%1 == DIR_NY)
-    jmp %%skip
-%else
-    ; neighbor surface height -> edx
-    cmp edi, BLK_WATER
-    je %%nh_src
-    mov edx, edi
-    sub edx, BLK_WFLOW
-    movzx edx, byte [wh_base + edx]
-    jmp %%nh_above
-%%nh_src:
-    mov edx, 15
-%%nh_above:
-    cmp ebx, WORLD_Y - 1
-    jge %%nh_cmp
-    lea eax, [%3]
-    movzx eax, byte [eax + 1]
-    cmp eax, BLK_WATER
-    je %%nh_full
-    cmp eax, BLK_WFLOW
-    jb %%nh_cmp
-    cmp eax, BLK_WFLOW + WFLOW_MAX - 1
-    ja %%nh_cmp
-%%nh_full:
-    mov edx, 16
-%%nh_cmp:
-    cmp edx, [gw_hgt]
-    jge %%skip
-    ; exposed water step face: span neighbor height .. own height
-    mov [gw_hgb], edx
-    jmp %%emit
-%endif
 %%emit:
     EMIT_FACE %1, %2
 %%skip:
@@ -852,7 +1066,7 @@ find_spawn:
 %%air:
     xor edi, edi
 %%chk:
-    FACE_CHK DIR_PX, block_tile_side, esi + WORLD_Y
+    FACE_CHK DIR_PX, block_tile_side
 %endmacro
 
 %macro BF_NX 0
@@ -863,7 +1077,7 @@ find_spawn:
 %%air:
     xor edi, edi
 %%chk:
-    FACE_CHK DIR_NX, block_tile_side, esi - WORLD_Y
+    FACE_CHK DIR_NX, block_tile_side
 %endmacro
 
 %macro BF_PZ 0
@@ -874,7 +1088,7 @@ find_spawn:
 %%air:
     xor edi, edi
 %%chk:
-    FACE_CHK DIR_PZ, block_tile_side, esi + WORLD_X * WORLD_Y
+    FACE_CHK DIR_PZ, block_tile_side
 %endmacro
 
 %macro BF_NZ 0
@@ -885,7 +1099,7 @@ find_spawn:
 %%air:
     xor edi, edi
 %%chk:
-    FACE_CHK DIR_NZ, block_tile_side, esi - WORLD_X * WORLD_Y
+    FACE_CHK DIR_NZ, block_tile_side
 %endmacro
 
 %macro BF_PY 0
@@ -896,7 +1110,7 @@ find_spawn:
 %%air:
     xor edi, edi
 %%chk:
-    FACE_CHK DIR_PY, block_tile_top, esi
+    FACE_CHK DIR_PY, block_tile_top
 %endmacro
 
 %macro BF_NY 0
@@ -907,7 +1121,7 @@ find_spawn:
 %%air:
     xor edi, edi
 %%chk:
-    FACE_CHK DIR_NY, block_tile_bot, esi
+    FACE_CHK DIR_NY, block_tile_bot
 %endmacro
 
 ; ---------------- dirty chunk tracking ----------------
@@ -1071,35 +1285,14 @@ build_faces_chunk:
     movzx ecx, byte [esi]
     test ecx, ecx
     jz .next_y
-    ; water surface height for this block -> [gw_hgt] (16 = full cube)
-    mov dword [gw_hgt], 16
-    mov dword [gw_hgb], 0
+    ; water corner heights for this block (vanilla LiquidBlockRenderer)
     cmp ecx, BLK_WATER
     je .wh_water
     cmp ecx, BLK_WFLOW
     jb .wh_done
 .wh_water:
-    cmp ecx, BLK_WATER
-    je .wh_src
-    mov eax, ecx
-    sub eax, BLK_WFLOW
-    movzx eax, byte [wh_base + eax]
-    mov [gw_hgt], eax
-    jmp .wh_above
-.wh_src:
-    mov dword [gw_hgt], 15
-.wh_above:
-    cmp ebx, WORLD_Y - 1
-    jge .wh_done
-    movzx eax, byte [esi + 1]
-    cmp eax, BLK_WATER
-    je .wh_full
-    cmp eax, BLK_WFLOW
-    jb .wh_done
-    cmp eax, BLK_WFLOW + WFLOW_MAX - 1
-    ja .wh_done
-.wh_full:
-    mov dword [gw_hgt], 16
+    mov [gw_yc], ebx
+    call water_corners
 .wh_done:
     BF_PX
     BF_NX

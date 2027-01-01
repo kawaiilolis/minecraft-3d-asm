@@ -59,7 +59,7 @@ spawn_break_particles:
     mov [pb_blk], edx
     ; base color from block_mat -> mat_rgb
     mov eax, edx
-    cmp eax, 28
+    cmp eax, NUM_ITEMS              ; block_mat has 36 entries incl. flow water
     jb .bm_ok
     xor eax, eax
 .bm_ok:

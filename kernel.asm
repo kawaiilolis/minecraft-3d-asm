@@ -493,6 +493,26 @@ gw_xc:          resd 1
 gw_fend:        resd 1
 gw_hgt:         resd 1
 gw_hgb:         resd 1
+gw_yc:          resd 1
+gw_whs:         resd 1
+gw_hw:          resd 1
+gw_he:          resd 1
+gw_hno:         resd 1
+gw_hso:         resd 1
+gw_cnw:         resd 1
+gw_csw:         resd 1
+gw_cse:         resd 1
+gw_cne:         resd 1
+gw_dnw:         resd 1
+gw_dsw:         resd 1
+gw_dse:         resd 1
+gw_dne:         resd 1
+wh_tmpa:        resd 1
+wh_tmpb:        resd 1
+wh_sum:         resd 1
+wh_w:           resd 1
+wh_ddx:         resd 1
+wh_ddz:         resd 1
 mdb_x:          resd 1
 mdb_y:          resd 1
 mdb_z:          resd 1
@@ -566,6 +586,8 @@ alignb 16
 face_count:     resd 1
 alignb 16
 face_buf:       resb MAX_FACES * FACE_SIZE
+alignb 16
+wcor_buf:       resb MAX_FACES * 4      ; per-face water corner lowering deltas (1/128 block)
 
 ; ---- player / input ----
 cam_sy:         resd 1
@@ -864,6 +886,7 @@ pl_tz:          resd 1
 rt_pass:        resd 1
 rt_pal:         resd 1
 rt_tex:         resd 1
+rt_wtmp:        resd 1
 rt_lfb_save:    resd 1
 edge_tmp:       resd 4
 
@@ -880,6 +903,7 @@ axis_full:      resd 9
 axis_half:      resd 9
 face_ctor_tab:  resd 6 * 9
 fb_faceptr:     resd 1
+fb_fidx:        resd 1
 fb_dir:         resd 1
 fb_v:           resd 3
 fb_ccx:         resd 1

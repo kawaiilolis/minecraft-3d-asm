@@ -68,16 +68,17 @@ MOB_T_ZOMBIE equ 0
 MOB_T_PIG    equ 1
 MOB_T_CREEPER equ 2
 MOB_T_SKEL   equ 3
-BLK_WFLOW    equ 25                  ; flowing water ids 25..27 = levels 1..3
-WFLOW_MAX   equ 3
+BLK_WFLOW    equ 25                  ; flowing water ids 25..31 = amounts 1..7 (id = amount+24)
+WFLOW_MAX   equ 7                    ; flow levels: ids 25..31
+WFLOW_SRC   equ 8                    ; source amount (height 8/9)
 
 ; ---- usable items (ids >= NUM_BLOCKS; never written into the world) ----
-ITEM_APPLE   equ 28                  ; eat: heal +6 hp
-ITEM_SWORD   equ 29                  ; held: melee 9 dmg instead of 4
-ITEM_PEARL   equ 30                  ; throw: teleport 10 blocks forward
-ITEM_BOMB    equ 31                  ; blast: breaks blocks r~2.5, damages mobs
-NUM_ITEMS    equ 32                  ; ids 0..31 (blocks 0..24, flows 25..27, items 28..31)
-PAL_N        equ 28                  ; creative palette: blocks 1..24 + items 28..31
+ITEM_APPLE   equ 32                  ; eat: heal +6 hp
+ITEM_SWORD   equ 33                  ; held: melee 9 dmg instead of 4
+ITEM_PEARL   equ 34                  ; throw: teleport 10 blocks forward
+ITEM_BOMB    equ 35                  ; blast: breaks blocks r~2.5, damages mobs
+NUM_ITEMS    equ 36                  ; ids 0..35 (blocks 0..24, flows 25..31, items 32..35)
+PAL_N        equ 28                  ; creative palette: blocks 1..24 + items 32..35
 ITEM_APPLE_HEAL equ 6
 ITEM_SWORD_DMG  equ 9
 ITEM_BOMB_DMG   equ 12
@@ -160,7 +161,10 @@ MAT_DARKWOOD equ 22
 MAT_PAPER   equ 23
 MAT_LAVA    equ 24
 
-; ---- face structure (8 bytes) ----
+; ---- face structure (8 bytes) + parallel water corner array ----
+; wcor: 4 bytes per face (indexed by face index, only valid for water faces):
+;   corner heights in 1/128 block (128 = full cube) in corner_tab order;
+;   side faces use bytes 0,1 for the two top corners and 128 for the base.
 FACE_SIZE   equ 8
 F_X         equ 0
 F_Y         equ 1
@@ -168,11 +172,14 @@ F_Z         equ 2
 F_BLK       equ 3
 F_DIR       equ 4
 F_TILE      equ 5
-F_HGT       equ 6                      ; water surface height in 1/16 blocks (16 = full cube)
-F_HGB       equ 7                      ; water step-face bottom height in 1/16 blocks (0 = block base)
+F_HGT       equ 6                      ; legacy (16)
+F_HGB       equ 7                      ; legacy (0)
 CHUNK_FACES equ 1024                   ; fixed per-chunk face capacity
 MAX_FACES   equ NCHUNKS * CHUNK_FACES
 WLIST_MAX   equ 65536                  ; water face index list capacity (collected in solid pass)
+WH_FULL     equ 128                    ; water height unit: 1/128 block
+WH_SRC      equ 114                    ; source own height (~8/9)
+WH_WGT_MIN  equ 103                    ; height >= 0.8 block -> weight 10
 
 ; ---- face directions ----
 DIR_PX  equ 0

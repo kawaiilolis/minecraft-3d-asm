@@ -1,10 +1,12 @@
 ; =====================================================================
 ;  MINECRAFT 3D ASM - flowing water simulation
-;  Ring queue of wake cells; levels 1..3 stored as block ids 25..27.
-;  Sources (BLK_WATER=7) never decay; flows decay when unsupported.
+;  Ring queue of wake cells; flow amounts 1..7 stored as block ids 25..31
+;  (id = amount + BLK_WFLOW - 1). Sources (BLK_WATER=7) have amount 8 and
+;  never decay; flows decay when unsupported. Water with water above spreads
+;  at full strength (falling column landing), like vanilla.
 ;  Requires: nbr_off, mark_dirty_block, rebuild_dirty_step (world.inc)
 ; =====================================================================
-WQ_BITS     equ 15
+WQ_BITS     equ 16
 WQ_SIZE     equ 1 << WQ_BITS
 WQ_MASK     equ WQ_SIZE - 1
 WTR_BUDGET  equ 48                  ; cells processed per physics tick
@@ -83,20 +85,37 @@ water_wake:
     popad
     ret
 
-; wtr_sup: EDX = neighbor block id, ECX = my flow level -> EAX=1 if it supports me
-; (source water or flow with strictly higher level)
+; wtr_sup: EDX = neighbor cell index, ECX = my flow level -> EAX=1 if it supports me
+; (source water, flow with strictly higher amount, or any falling column cell
+; with water directly above - those behave at full strength like vanilla)
 wtr_sup:
-    xor eax, eax
-    cmp edx, BLK_WATER
+    movzx eax, byte [world + edx]
+    cmp eax, BLK_WATER
     je .yes
-    cmp edx, BLK_WFLOW
+    cmp eax, BLK_WFLOW
     jb .no
-    sub edx, BLK_WFLOW - 1
-    cmp edx, ecx
-    jle .no
+    cmp eax, BLK_WFLOW + WFLOW_MAX - 1
+    ja .no
+    sub eax, BLK_WFLOW - 1
+    cmp eax, ecx
+    jg .yes
+    ; same/lower amount: only a falling cell (water above) still supports
+    mov eax, edx
+    and eax, WORLD_Y - 1
+    cmp eax, WORLD_Y - 1
+    jge .no
+    movzx eax, byte [world + edx + 1]
+    cmp eax, BLK_WATER
+    je .yes
+    cmp eax, BLK_WFLOW
+    jb .no
+    cmp eax, BLK_WFLOW + WFLOW_MAX - 1
+    ja .no
 .yes:
     mov eax, 1
+    ret
 .no:
+    xor eax, eax
     ret
 
 ; wtr_flow_into: EDX = target cell index, [wtr_nid] = new flow id (25..27)
@@ -156,7 +175,7 @@ water_tick:
     movzx ebx, byte [world + eax]
     test ebx, ebx
     jz .next
-    mov dword [wtr_lvl], WFLOW_MAX
+    mov dword [wtr_lvl], WFLOW_SRC
     cmp ebx, BLK_WATER
     je .lvl_ok
     cmp ebx, BLK_WFLOW
@@ -165,8 +184,8 @@ water_tick:
     sub ecx, BLK_WFLOW - 1
     mov [wtr_lvl], ecx
     ; ---- support check for flow cell ----
-    ; Water directly above supports a falling column of the SAME level, so
-    ; compare with >= here (sides still need strictly higher, see wtr_sup).
+    ; Any water directly above (source or flow) turns this cell into a
+    ; falling column cell, which is always supported from above (vanilla).
     mov ecx, [wtr_lvl]
     mov eax, [wtr_idx]
     mov edx, [wtr_y]
@@ -177,39 +196,38 @@ water_tick:
     je .lvl_ok
     cmp edx, BLK_WFLOW
     jb .chk_side
-    sub edx, BLK_WFLOW - 1
-    cmp edx, ecx
-    jge .lvl_ok
+    cmp edx, BLK_WFLOW + WFLOW_MAX - 1
+    jbe .lvl_ok
 .chk_side:
     ; -X
     cmp dword [wtr_x], 0
     jle .s_xp
-    mov eax, [wtr_idx]
-    movzx edx, byte [world + eax - WORLD_Y]
+    mov edx, [wtr_idx]
+    sub edx, WORLD_Y
     call wtr_sup
     test eax, eax
     jnz .lvl_ok
 .s_xp:
     cmp dword [wtr_x], WORLD_X - 1
     jge .s_zn
-    mov eax, [wtr_idx]
-    movzx edx, byte [world + eax + WORLD_Y]
+    mov edx, [wtr_idx]
+    add edx, WORLD_Y
     call wtr_sup
     test eax, eax
     jnz .lvl_ok
 .s_zn:
     cmp dword [wtr_z], 0
     jle .s_zp
-    mov eax, [wtr_idx]
-    movzx edx, byte [world + eax - WORLD_X * WORLD_Y]
+    mov edx, [wtr_idx]
+    sub edx, WORLD_X * WORLD_Y
     call wtr_sup
     test eax, eax
     jnz .lvl_ok
 .s_zp:
     cmp dword [wtr_z], WORLD_Z - 1
     jge .decay
-    mov eax, [wtr_idx]
-    movzx edx, byte [world + eax + WORLD_X * WORLD_Y]
+    mov edx, [wtr_idx]
+    add edx, WORLD_X * WORLD_Y
     call wtr_sup
     test eax, eax
     jnz .lvl_ok
@@ -245,8 +263,8 @@ water_tick:
     jz .side
     cmp byte [world + eax - 1], 0
     jne .side
-    ; fall down with same level
-    lea ebx, [ecx + BLK_WFLOW - 1]
+    ; fall down at full flow strength (vanilla falling water is level 8/8)
+    mov ebx, BLK_WFLOW + WFLOW_MAX - 1
     mov [world + eax - 1], bl
     mov eax, [wtr_x]
     mov ebx, [wtr_y]
@@ -259,6 +277,20 @@ water_tick:
     jmp .next
 .side:
     mov ecx, [wtr_lvl]
+    ; water directly above -> falling column / landing cell: spread at full
+    ; strength (source amount 8), like vanilla falling water
+    mov edx, [wtr_y]
+    cmp edx, WORLD_Y - 1
+    jge .spread_chk
+    mov eax, [wtr_idx]
+    movzx edx, byte [world + eax + 1]
+    cmp edx, BLK_WATER
+    je .spread_full
+    cmp edx, BLK_WFLOW
+    jb .spread_chk
+.spread_full:
+    mov ecx, WFLOW_SRC
+.spread_chk:
     cmp ecx, 2
     jl .next
     dec ecx
