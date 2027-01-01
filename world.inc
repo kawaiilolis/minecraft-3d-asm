@@ -777,24 +777,68 @@ find_spawn:
     mov byte [edi + F_DIR], %1
     movzx eax, byte [%2 + ecx]
     mov [edi + F_TILE], al
+    mov eax, [gw_hgt]
+    mov [edi + F_HGT], al
+    mov eax, [gw_hgb]
+    mov [edi + F_HGB], al
     inc dword [face_count]
 %%full:
 %endmacro
 
-; EDI = neighbor block. Solid/lava: visible vs air or water-like;
-; water-like (7, 25..27): visible vs air only.
-%macro FACE_CHK 2
+; EDI = neighbor block, %3 = neighbor cell pointer (side dirs only).
+; Solid/lava: visible vs air or water-like;
+; water-like (7, 25..27): visible vs air only, plus a side step face when
+; the neighboring water column is lower (surface flow heights).
+%macro FACE_CHK 3
     test edi, edi
     jz %%emit
     cmp ecx, BLK_WATER
-    je %%skip
+    je %%cur_water
     cmp ecx, BLK_WFLOW
-    jae %%skip
+    jae %%cur_water
     cmp edi, BLK_WATER
     je %%emit
     cmp edi, BLK_WFLOW
     jae %%emit
     jmp %%skip
+%%cur_water:
+    cmp edi, BLK_WATER
+    je %%both_water
+    cmp edi, BLK_WFLOW
+    jb %%skip
+%%both_water:
+%if (%1 == DIR_PY) || (%1 == DIR_NY)
+    jmp %%skip
+%else
+    ; neighbor surface height -> edx
+    cmp edi, BLK_WATER
+    je %%nh_src
+    mov edx, edi
+    sub edx, BLK_WFLOW
+    movzx edx, byte [wh_base + edx]
+    jmp %%nh_above
+%%nh_src:
+    mov edx, 15
+%%nh_above:
+    cmp ebx, WORLD_Y - 1
+    jge %%nh_cmp
+    lea eax, [%3]
+    movzx eax, byte [eax + 1]
+    cmp eax, BLK_WATER
+    je %%nh_full
+    cmp eax, BLK_WFLOW
+    jb %%nh_cmp
+    cmp eax, BLK_WFLOW + WFLOW_MAX - 1
+    ja %%nh_cmp
+%%nh_full:
+    mov edx, 16
+%%nh_cmp:
+    cmp edx, [gw_hgt]
+    jge %%skip
+    ; exposed water step face: span neighbor height .. own height
+    mov [gw_hgb], edx
+    jmp %%emit
+%endif
 %%emit:
     EMIT_FACE %1, %2
 %%skip:
@@ -808,7 +852,7 @@ find_spawn:
 %%air:
     xor edi, edi
 %%chk:
-    FACE_CHK DIR_PX, block_tile_side
+    FACE_CHK DIR_PX, block_tile_side, esi + WORLD_Y
 %endmacro
 
 %macro BF_NX 0
@@ -819,7 +863,7 @@ find_spawn:
 %%air:
     xor edi, edi
 %%chk:
-    FACE_CHK DIR_NX, block_tile_side
+    FACE_CHK DIR_NX, block_tile_side, esi - WORLD_Y
 %endmacro
 
 %macro BF_PZ 0
@@ -830,7 +874,7 @@ find_spawn:
 %%air:
     xor edi, edi
 %%chk:
-    FACE_CHK DIR_PZ, block_tile_side
+    FACE_CHK DIR_PZ, block_tile_side, esi + WORLD_X * WORLD_Y
 %endmacro
 
 %macro BF_NZ 0
@@ -841,7 +885,7 @@ find_spawn:
 %%air:
     xor edi, edi
 %%chk:
-    FACE_CHK DIR_NZ, block_tile_side
+    FACE_CHK DIR_NZ, block_tile_side, esi - WORLD_X * WORLD_Y
 %endmacro
 
 %macro BF_PY 0
@@ -852,7 +896,7 @@ find_spawn:
 %%air:
     xor edi, edi
 %%chk:
-    FACE_CHK DIR_PY, block_tile_top
+    FACE_CHK DIR_PY, block_tile_top, esi
 %endmacro
 
 %macro BF_NY 0
@@ -863,7 +907,7 @@ find_spawn:
 %%air:
     xor edi, edi
 %%chk:
-    FACE_CHK DIR_NY, block_tile_bot
+    FACE_CHK DIR_NY, block_tile_bot, esi
 %endmacro
 
 ; ---------------- dirty chunk tracking ----------------
@@ -1027,6 +1071,36 @@ build_faces_chunk:
     movzx ecx, byte [esi]
     test ecx, ecx
     jz .next_y
+    ; water surface height for this block -> [gw_hgt] (16 = full cube)
+    mov dword [gw_hgt], 16
+    mov dword [gw_hgb], 0
+    cmp ecx, BLK_WATER
+    je .wh_water
+    cmp ecx, BLK_WFLOW
+    jb .wh_done
+.wh_water:
+    cmp ecx, BLK_WATER
+    je .wh_src
+    mov eax, ecx
+    sub eax, BLK_WFLOW
+    movzx eax, byte [wh_base + eax]
+    mov [gw_hgt], eax
+    jmp .wh_above
+.wh_src:
+    mov dword [gw_hgt], 15
+.wh_above:
+    cmp ebx, WORLD_Y - 1
+    jge .wh_done
+    movzx eax, byte [esi + 1]
+    cmp eax, BLK_WATER
+    je .wh_full
+    cmp eax, BLK_WFLOW
+    jb .wh_done
+    cmp eax, BLK_WFLOW + WFLOW_MAX - 1
+    ja .wh_done
+.wh_full:
+    mov dword [gw_hgt], 16
+.wh_done:
     BF_PX
     BF_NX
     BF_PZ

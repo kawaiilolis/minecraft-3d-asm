@@ -75,20 +75,6 @@ cos16:                              ; EAX=angle -> EAX=cos (16.16)
     ret
 
 ; ---------------- full screen clears ----------------
-clear_sky:
-    mov edi, [lfb_base]
-    cmp byte [underwater], 0
-    jne .under
-    mov esi, sky_img                 ; precomputed gradient + cloud image
-    mov ecx, RENDER_W * RENDER_H
-    rep movsd
-    ret
-.under:
-    mov eax, COL_UNDERWATER
-    mov ecx, RENDER_W * RENDER_H
-    rep stosd
-    ret
-
 clear_zbuf:
     mov edi, zbuf
     xor eax, eax

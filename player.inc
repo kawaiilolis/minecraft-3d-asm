@@ -142,6 +142,7 @@ handle_input:
     movzx eax, byte [hotbar + eax]
     cmp eax, NUM_BLOCKS
     jb .no_use
+    mov dword [swing_t], 18
     call use_item
 .no_use:
     ; ---- F: toggle fly ----
@@ -159,6 +160,7 @@ handle_input:
     mov byte [keys_press + 0x10], 0
 .do_break:
     mov byte [mouse_lpress], 0
+    mov dword [swing_t], 18
     call pick_block
     mov [pk_ok], eax
     test eax, eax
@@ -313,6 +315,10 @@ physics_tick:
     je .no_iframe
     dec dword [player_iframe]
 .no_iframe:
+    cmp dword [swing_t], 0
+    je .no_swing_t
+    dec dword [swing_t]
+.no_swing_t:
     ; ---- horizontal velocity target ----
     mov dword [pl_vx], 0
     mov dword [pl_vz], 0
@@ -574,6 +580,24 @@ physics_tick:
     mov eax, [pl_ny]
     mov [player_y], eax
 .my_done:
+    ; ---- held viewmodel walk-bob phase (ramps in when walking, out when idle) ----
+    cmp byte [fly_mode], 0
+    jne .bob_down
+    cmp byte [on_ground], 0
+    je .bob_down
+    mov eax, [pl_vx]
+    or eax, [pl_vz]
+    jz .bob_down
+    add dword [walk_phase], 1400
+    cmp dword [bob_amp], 64
+    jge .bob_done
+    inc dword [bob_amp]
+    jmp .bob_done
+.bob_down:
+    cmp dword [bob_amp], 0
+    jle .bob_done
+    dec dword [bob_amp]
+.bob_done:
     popad
     ret
 
@@ -824,6 +848,7 @@ place_block:
     movzx eax, byte [hotbar + eax]
     cmp eax, NUM_BLOCKS
     jb .is_block
+    mov dword [swing_t], 18
     call use_item
     jmp .done
 .is_block:

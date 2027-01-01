@@ -149,10 +149,11 @@ build_fog_pal:
     cmp ecx, 256
     jl .idx
     ; ---- expand this palette row into the render LUT: NTILES tiles x 256 texels ----
+    ; (NTILES 96 = 27 fine tiles, 27 mip1 tiles at slot 32, 27 mip2 tiles at slot 64)
     mov edx, ebx
     shl edx, 3
     add edx, ebp
-    shl edx, 15                     ; NTILES*256 entries * 4 bytes = 32768 per palette row
+    imul edx, edx, LUT_ROW_BYTES
     add edx, lut_pal
     xor eax, eax
 .lut_i:
@@ -171,72 +172,13 @@ build_fog_pal:
     popad
     ret
 
-; ---------------- sky gradient ----------------
-build_sky_grad:
-    pushad
-    mov [sg_top], dword COL_SKY_TOP
-    mov [sg_hor], dword COL_SKY_HORIZ
-    xor ebx, ebx                    ; y
-.row:
-    mov eax, ebx
-    imul eax, 65536
-    mov ecx, 220
-    xor edx, edx
-    div ecx
-    cmp eax, 65536
-    jbe .tok
-    mov eax, 65536
-.tok:
-    mov [sg_t], eax
-    ; r
-    mov eax, [sg_top]
-    shr eax, 16
-    and eax, 255
-    mov ecx, [sg_hor]
-    shr ecx, 16
-    and ecx, 255
-    sub ecx, eax
-    imul ecx, [sg_t]
-    sar ecx, 16
-    add eax, ecx
-    shl eax, 16
-    mov [sg_out], eax
-    ; g
-    mov eax, [sg_top]
-    shr eax, 8
-    and eax, 255
-    mov ecx, [sg_hor]
-    shr ecx, 8
-    and ecx, 255
-    sub ecx, eax
-    imul ecx, [sg_t]
-    sar ecx, 16
-    add eax, ecx
-    shl eax, 8
-    or [sg_out], eax
-    ; b
-    mov eax, [sg_top]
-    and eax, 255
-    mov ecx, [sg_hor]
-    and ecx, 255
-    sub ecx, eax
-    imul ecx, [sg_t]
-    sar ecx, 16
-    add eax, ecx
-    or [sg_out], eax
-    mov eax, [sg_out]
-    mov [sky_grad + ebx*4], eax
-    inc ebx
-    cmp ebx, RENDER_H
-    jl .row
-    popad
-    ret
-
 ; ---------------- atlas generation ----------------
-; All 27 block tiles come from the static 16x16 maps in texmaps.inc
-; (classic-style pixel art; each byte is already a compact palette index).
-; The remaining tile slots (27..31, item icon tiles) stay zero: item icons
-; are drawn from the separate item_icons table by draw_item_icon.
+; Static 16x16 maps from texmaps.inc (classic-style pixel art; each byte is
+; already a compact palette index). The table holds all NTILES slots:
+;   0..26 fine tiles, 32..58 mip1 (2x2 box filter), 64..90 mip2 (4x4 box).
+; Unused slots stay zero: item icons are drawn from the separate item_icons
+; table by draw_item_icon. build_fog_pal expands every slot into lut_pal, so
+; the renderer only needs a different tile offset to sample a mip level.
 build_atlas:
     pushad
     mov esi, tex_maps

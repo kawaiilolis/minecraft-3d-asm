@@ -64,8 +64,8 @@ _start:
 
     call gen_sin_tab
     call build_base_pal
-    call build_sky_grad
-    call build_sky_img
+    call build_sky_lut
+    call build_cloud_map
     call build_atlas
     mov eax, COL_FOG_DAY
     call build_fog_pal
@@ -430,19 +430,14 @@ fp_fb:          resd 1
 fp_bs:          resd 1
 fp_w:           resd 1
 fp_out:         resd 1
-sg_top:         resd 1
-sg_hor:         resd 1
-sg_t:           resd 1
-sg_out:         resd 1
 tp_px:          resd 1
 tp_rng:         resd 1
 tp_tile:        resd 1
 cur_fog:        resd 1
 base_pal:       resd 256
 fog_pal:        resd 6*8*256
-lut_pal:        resd 6*8*NTILES*256      ; 48 pal rows x 32 tiles x 256 texel colors (1536 KB)
-tex_atlas:      resb NTILES * 256        ; 8 KB
-sky_grad:       resd SCREEN_H
+lut_pal:        resd 6*8*NTILES*256      ; 48 pal rows x 96 tiles (fine + mip1 + mip2) x 256 colors (4608 KB)
+tex_atlas:      resb NTILES * 256        ; 24 KB
 
 ; ---- world ----
 seed:           resd 1
@@ -496,6 +491,8 @@ gw_yb:          resd 1
 gw_zc:          resd 1
 gw_xc:          resd 1
 gw_fend:        resd 1
+gw_hgt:         resd 1
+gw_hgb:         resd 1
 mdb_x:          resd 1
 mdb_y:          resd 1
 mdb_z:          resd 1
@@ -717,13 +714,52 @@ dii_ty:         resd 1
 dii_cx0:        resd 1
 dii_cx1:        resd 1
 dii_row:        resd 1
-sky_img:        resd RENDER_W * RENDER_H
-sk_i:           resd 1
-sk_j:           resd 1
-sk_v:           resd 1
-sk_x0:          resd 1
-sk_y0:          resd 1
-sk_y:           resd 1
+
+; ---- dynamic sky / clouds ----
+alignb 16
+sky_lut:        resd 1024               ; pitch-correct gradient LUT
+cloud_map:      resb CLOUD_MAP_N * CLOUD_MAP_N
+cloud_u:        resd 1
+cloud_v:        resd 1
+cs_y:           resd 1
+cs_t16:         resd 1
+cs_rayy:        resd 1
+cs_col:         resd 1
+cs_alt:         resd 1
+cs_ymin:        resd 1
+cs_lam:         resd 1
+cs_fade:        resd 1
+cs_eye_x:       resd 1
+cs_eye_y:       resd 1
+cs_eye_z:       resd 1
+cs_rx0:         resd 1
+cs_rz0:         resd 1
+cs_u:           resd 1
+cs_v:           resd 1
+cs_du:          resd 1
+cs_dv:          resd 1
+cs_sr:          resd 1
+cs_sg:          resd 1
+cs_sb:          resd 1
+cs_a:           resd 1
+cs_tmp:         resd 1
+alignb 16
+cs_lut:         resd 64                 ; per-row cloud alpha blend LUT
+cm_shift:       resd 1
+cm_mask:        resd 1
+cm_seed:        resd 1
+co_u:           resd 1
+co_v:           resd 1
+co_ix:          resd 1
+co_iy:          resd 1
+co_fx:          resd 1
+co_fy:          resd 1
+co_pm:          resd 1
+co_h00:         resd 1
+co_h10:         resd 1
+co_h01:         resd 1
+co_h11:         resd 1
+co_top:         resd 1
 sk_t:           resd 1
 sk_f:           resd 1
 sk_c0:          resd 1
@@ -731,21 +767,6 @@ sk_c1:          resd 1
 sk_r:           resd 1
 sk_g:           resd 1
 sk_b:           resd 1
-sk_rowcol:      resd 1
-sk_env:         resd 1
-sk_dst:         resd 1
-sk_px:          resd 1
-sk_n1:          resd 1
-sk_pc:          resd 1
-sk_gx:          resd 1
-sk_gy:          resd 1
-sk_fx:          resd 1
-sk_fy:          resd 1
-sk_h00:         resd 1
-sk_h10:         resd 1
-sk_h01:         resd 1
-sk_h11:         resd 1
-sk_topn:        resd 1
 
 ; ---- mobs ----
 mobs:           resb MOB_N * MOB_STRIDE
@@ -931,6 +952,10 @@ tsc100:         resd 2
 tsc200:         resd 2
 water_off_u:    resd 1
 water_off_v:    resd 1
+hgt_dy:         resd 1
+hgt_dz:         resd 1
+hgb_dy:         resd 1
+hgb_dz:         resd 1
 
 ; ---- hud ----
 hl_pts:         resb 8 * 12
@@ -992,6 +1017,48 @@ hp_v:           resd 1
 hp_n:           resd 1
 hp_pts:         resd 8
 hp_blk:         resd 1
+; ---- held viewmodel animation / extruded item sprite ----
+hold_dx:        resd 1
+hold_dy:        resd 1
+hold_ang:       resd 1
+hold_sin:       resd 1
+hold_cos:       resd 1
+hold_px:        resd 1
+hold_py:        resd 1
+hold_pivx:      resd 1
+hold_pivy:      resd 1
+hold_tx:        resd 1
+hold_ty:        resd 1
+swing_t:        resd 1
+walk_phase:     resd 1
+bob_amp:        resd 1
+sp_icon:        resd 1
+sp_ox:          resd 1
+sp_oy:          resd 1
+sp_ax:          resd 1
+sp_ay:          resd 1
+sp_bx:          resd 1
+sp_by:          resd 1
+sp_cux:         resd 1
+sp_cuy:         resd 1
+sp_cvx:         resd 1
+sp_cvy:         resd 1
+sp_pts:         resd 8
+sp_ymin:        resd 1
+sp_ymax:        resd 1
+sp_y:           resd 1
+sp_xmin:        resd 1
+sp_xmax:        resd 1
+sp_i:           resd 1
+sp_lp:          resd 1
+sp_cnt:         resd 1
+sp_fac:         resd 1
+sp_base:        resd 1
+sp_stride:      resd 1
+sp_w:           resd 1
+sp_h:           resd 1
+alignb 16
+sp_grid:        resd 256                ; 16x16 color grid for current layer
 
 ; ---- game vars ----
 last_ticks:     resd 1

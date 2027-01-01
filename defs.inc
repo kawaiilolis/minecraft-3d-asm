@@ -123,7 +123,13 @@ T_APPLE      equ 27                   ; item icon tiles (transparent bg = 0xFF)
 T_SWORD      equ 28
 T_PEARL      equ 29
 T_BOMB       equ 30
-NTILES       equ 32                   ; tile slots in atlas/LUT (power of 2)
+NTILES       equ 96                   ; atlas/LUT tile slots: 0..26 fine, 32..58 mip1, 64..90 mip2
+TILE_MIP1    equ 32                   ; atlas slot offset of the 2x2 box-filtered tiles
+TILE_MIP2    equ 64                   ; atlas slot offset of the 4x4 box-filtered tiles
+LUT_TILE_BYTES equ 1024               ; one tile in one palette row: 256 texels * 4 bytes
+LUT_ROW_BYTES  equ NTILES * LUT_TILE_BYTES
+MIP1_Z       equ 16 * 65536           ; camera depth (16.16 blocks) where faces switch to mip1
+MIP2_Z       equ 32 * 65536           ; camera depth where faces switch to mip2
 NMATS        equ 25
 NMAT_SHADES  equ 10                   ; compact palette: 24 mats x 10 shades = 240 entries
 
@@ -162,6 +168,8 @@ F_Z         equ 2
 F_BLK       equ 3
 F_DIR       equ 4
 F_TILE      equ 5
+F_HGT       equ 6                      ; water surface height in 1/16 blocks (16 = full cube)
+F_HGB       equ 7                      ; water step-face bottom height in 1/16 blocks (0 = block base)
 CHUNK_FACES equ 1024                   ; fixed per-chunk face capacity
 MAX_FACES   equ NCHUNKS * CHUNK_FACES
 WLIST_MAX   equ 65536                  ; water face index list capacity (collected in solid pass)

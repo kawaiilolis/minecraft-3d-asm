@@ -351,8 +351,7 @@ fill_para:
     sub ecx, eax                    ; dy edge
     mov eax, ebp
     shl eax, 16
-    imul eax, esi
-    cdq
+    imul esi                        ; EDX:EAX = (dx<<16)*(y-y0) 64-bit
     idiv ecx
     mov ecx, edi
     shl ecx, 16
@@ -460,7 +459,361 @@ fill_para:
     popad
     ret
 
-; draw held block cube bottom-right above hotbar
+; ---------------- held viewmodel animation ----------------
+; computes [hold_dx],[hold_dy] (walk bob + attack swing offset) and
+; [hold_ang] (swing rotation delta, binary angle CCW+)
+held_anim_calc:
+    pushad
+    mov dword [hold_dx], 0
+    mov dword [hold_dy], 0
+    mov dword [hold_ang], 0
+    mov ecx, [bob_amp]
+    test ecx, ecx
+    jz .swing
+    mov eax, [walk_phase]
+    call sin16
+    imul eax, ecx
+    sar eax, 6
+    imul eax, eax, 10
+    sar eax, 16
+    mov [hold_dx], eax
+    mov eax, [walk_phase]
+    add eax, eax
+    call sin16
+    imul eax, ecx
+    sar eax, 6
+    imul eax, eax, 4
+    sar eax, 16
+    mov [hold_dy], eax
+.swing:
+    mov eax, [swing_t]
+    test eax, eax
+    jz .done
+    mov ecx, 18
+    sub ecx, eax                     ; p 0..17
+    imul ecx, ecx, 1820              ; 0..160 deg
+    mov eax, ecx
+    call sin16                       ; sp 0..65536
+    mov [sp_fac], eax
+    imul eax, eax, 52
+    sar eax, 16
+    sub [hold_dx], eax               ; dip left
+    mov eax, [sp_fac]
+    imul eax, eax, 64
+    sar eax, 16
+    add [hold_dy], eax               ; dip down
+    mov eax, [sp_fac]
+    imul eax, eax, 0x1100
+    sar eax, 16
+    add dword [hold_ang], eax        ; ~21 deg CCW
+.done:
+    popad
+    ret
+
+; 2D CCW-screen rotation (16.16 cos/sin in [hold_cos]/[hold_sin])
+; EAX=x, EBX=y -> EAX=x', EBX=y'  (clobbers ecx,edx; preserves esi,edi)
+rot2d:
+    push esi
+    push edi
+    mov esi, eax
+    mov edi, ebx
+    mov eax, esi
+    imul dword [hold_cos]
+    shrd eax, edx, 16
+    mov ecx, eax
+    mov eax, edi
+    imul dword [hold_sin]
+    shrd eax, edx, 16
+    add ecx, eax                     ; x' = x*c + y*s
+    mov eax, esi
+    imul dword [hold_sin]
+    shrd eax, edx, 16
+    mov ebx, eax
+    mov eax, edi
+    imul dword [hold_cos]
+    shrd eax, edx, 16
+    sub eax, ebx                     ; y' = y*c - x*s
+    mov ebx, eax
+    mov eax, ecx
+    pop edi
+    pop esi
+    ret
+
+; rotate point (EAX,EBX) around (hold_pivx,hold_pivy), then + (hold_dx,hold_dy)
+hold_rot_pt:
+    sub eax, [hold_pivx]
+    sub ebx, [hold_pivy]
+    call rot2d
+    add eax, [hold_pivx]
+    add ebx, [hold_pivy]
+    add eax, [hold_dx]
+    add ebx, [hold_dy]
+    ret
+
+; build 16x16 color grid [sp_grid] from ASCII icon [sp_icon] and [sp_fac]
+build_sp_grid:
+    pushad
+    mov esi, [sp_icon]
+    mov edi, sp_grid
+    mov ebx, icon_idx_tab
+    mov ebp, [sp_fac]
+.loop:
+    movzx eax, byte [esi]
+    inc esi
+    movzx eax, byte [ebx + eax]
+    mov eax, [item_pal + eax*4]
+    test eax, eax
+    jz .store
+    mov edx, eax
+    shr edx, 16
+    and edx, 255
+    imul edx, ebp
+    shr edx, 6
+    shl edx, 16
+    mov ecx, eax
+    shr ecx, 8
+    and ecx, 255
+    imul ecx, ebp
+    shr ecx, 6
+    shl ecx, 8
+    or edx, ecx
+    and eax, 255
+    imul eax, ebp
+    shr eax, 6
+    or eax, edx
+.store:
+    stosd
+    cmp edi, sp_grid + 1024
+    jl .loop
+    popad
+    ret
+
+; affine sprite parallelogram: O + u*A + v*B, texels 0..15, transparent skip
+; uses [sp_base],[sp_stride],[sp_w],[sp_h],[sp_grid] + sp_ox/oy/ax/ay/bx/by
+sprite_para:
+    pushad
+    mov eax, [sp_ox]
+    mov ebx, [sp_oy]
+    mov [sp_pts+0], eax
+    mov [sp_pts+4], ebx
+    add eax, [sp_ax]
+    add ebx, [sp_ay]
+    mov [sp_pts+8], eax
+    mov [sp_pts+12], ebx
+    add eax, [sp_bx]
+    add ebx, [sp_by]
+    mov [sp_pts+16], eax
+    mov [sp_pts+20], ebx
+    mov eax, [sp_ox]
+    mov ebx, [sp_oy]
+    add eax, [sp_bx]
+    add ebx, [sp_by]
+    mov [sp_pts+24], eax
+    mov [sp_pts+28], ebx
+
+    mov eax, [sp_ax]
+    imul dword [sp_by]
+    mov ecx, eax
+    mov edx, [sp_ay]
+    imul edx, [sp_bx]
+    sub ecx, edx
+    jle .done
+    mov eax, [sp_by]
+    shl eax, 16
+    cdq
+    idiv ecx
+    mov [sp_cux], eax
+    mov eax, [sp_bx]
+    shl eax, 16
+    neg eax
+    cdq
+    idiv ecx
+    mov [sp_cuy], eax
+    mov eax, [sp_ay]
+    shl eax, 16
+    neg eax
+    cdq
+    idiv ecx
+    mov [sp_cvx], eax
+    mov eax, [sp_ax]
+    shl eax, 16
+    cdq
+    idiv ecx
+    mov [sp_cvy], eax
+
+    mov eax, [sp_pts+4]
+    mov [sp_ymin], eax
+    mov [sp_ymax], eax
+    mov edx, 1
+.yb:
+    mov eax, [sp_pts + edx*8 + 4]
+    cmp eax, [sp_ymin]
+    jge .yb_hi
+    mov [sp_ymin], eax
+.yb_hi:
+    cmp eax, [sp_ymax]
+    jle .yb_next
+    mov [sp_ymax], eax
+.yb_next:
+    inc edx
+    cmp edx, 4
+    jl .yb
+    cmp dword [sp_ymax], 0
+    jle .done
+    mov eax, [sp_h]
+    cmp [sp_ymin], eax
+    jge .done
+    cmp dword [sp_ymin], 0
+    jge .ymin_ok
+    mov dword [sp_ymin], 0
+.ymin_ok:
+    mov eax, [sp_ymin]
+    mov [sp_y], eax
+.row:
+    mov esi, [sp_y]
+    cmp esi, [sp_ymax]
+    jge .done
+    mov dword [sp_xmin], 0x7FFFFFFF
+    mov dword [sp_xmax], -0x7FFFFFFF
+    mov dword [sp_i], 0
+.edge:
+    mov esi, [sp_y]
+    mov edx, [sp_i]
+    mov ecx, edx
+    inc ecx
+    and ecx, 3
+    mov eax, [sp_pts + edx*8 + 4]
+    mov ebx, [sp_pts + ecx*8 + 4]
+    cmp eax, ebx
+    je .edge_next
+    jl .ord_ok
+    xchg eax, ebx
+    xchg edx, ecx
+.ord_ok:
+    cmp esi, eax
+    jl .edge_next
+    cmp esi, ebx
+    jge .edge_next
+    sub esi, eax
+    mov edi, [sp_pts + edx*8]
+    mov ebp, [sp_pts + ecx*8]
+    sub ebp, edi
+    mov ecx, ebx
+    sub ecx, eax
+    mov eax, ebp
+    shl eax, 16
+    imul esi                        ; EDX:EAX = (dx<<16)*(y-y0) 64-bit
+    idiv ecx
+    mov ecx, edi
+    shl ecx, 16
+    add eax, ecx
+    cmp eax, [sp_xmin]
+    jge .no_min
+    mov [sp_xmin], eax
+.no_min:
+    cmp eax, [sp_xmax]
+    jle .edge_next
+    mov [sp_xmax], eax
+.edge_next:
+    inc dword [sp_i]
+    cmp dword [sp_i], 4
+    jl .edge
+
+    mov eax, [sp_xmin]
+    add eax, 32767
+    sar eax, 16
+    test eax, eax
+    jns .x0_ok
+    xor eax, eax
+.x0_ok:
+    mov [sp_x0], eax
+    mov eax, [sp_xmax]
+    add eax, 32767
+    sar eax, 16
+    cmp eax, [sp_w]
+    jle .x1_ok
+    mov eax, [sp_w]
+.x1_ok:
+    mov [sp_x1], eax
+    mov ebx, eax
+    sub ebx, [sp_x0]
+    jle .row_next
+    mov [sp_cnt], ebx
+
+    ; X16 = (x0<<16)+32768 - (ox<<16) -> edi
+    mov ecx, [sp_x0]
+    shl ecx, 16
+    add ecx, 32768
+    mov eax, [sp_ox]
+    shl eax, 16
+    sub ecx, eax
+    mov edi, ecx
+    ; Y16 -> esi
+    mov esi, [sp_y]
+    shl esi, 16
+    add esi, 32768
+    mov eax, [sp_oy]
+    shl eax, 16
+    sub esi, eax
+    ; U = cux*X16 + cuy*Y16
+    mov eax, [sp_cux]
+    imul edi
+    shrd eax, edx, 16
+    push eax
+    mov eax, [sp_cuy]
+    imul esi
+    shrd eax, edx, 16
+    pop ecx
+    add eax, ecx
+    push eax
+    ; V = cvx*X16 + cvy*Y16
+    mov eax, [sp_cvx]
+    imul edi
+    shrd eax, edx, 16
+    push eax
+    mov eax, [sp_cvy]
+    imul esi
+    shrd eax, edx, 16
+    pop ebx
+    add eax, ebx
+    mov ecx, eax                     ; V
+    pop edx                          ; U
+
+    mov esi, [sp_y]
+    imul esi, [sp_stride]
+    mov eax, [sp_x0]
+    shl eax, 2
+    add esi, eax
+    add esi, [sp_base]
+    mov ebp, sp_grid
+    mov edi, [sp_cnt]
+.px:
+    mov eax, ecx
+    shr eax, 12
+    shl eax, 4
+    mov ebx, edx
+    shr ebx, 12
+    or eax, ebx
+    cmp eax, 255
+    ja .skip
+    mov eax, [ebp + eax*4]
+    test eax, eax
+    jz .skip
+    mov [esi], eax
+.skip:
+    add esi, 4
+    add edx, [sp_cux]
+    add ecx, [sp_cvx]
+    dec edi
+    jnz .px
+.row_next:
+    inc dword [sp_y]
+    jmp .row
+.done:
+    popad
+    ret
+
+; draw held block cube / extruded item bottom-right above hotbar
 HOLD_CX equ 850
 HOLD_Y0 equ 505
 HOLD_W  equ 60
@@ -474,57 +827,164 @@ draw_held:
     mov [hp_blk], eax
     test eax, eax
     jz .done
+    call held_anim_calc
+    mov eax, [hp_blk]
     cmp eax, NUM_BLOCKS
     jb .block_model
-    ; item held: large 2D pixel-art icon in place of the cube
+
+    ; ---- held item: rotated extruded pixel-art sprite ----
     sub eax, ITEM_APPLE
-    mov ebx, HOLD_CX - 64
-    mov edx, HOLD_Y0 + 8
-    mov ecx, 8
-    call draw_item_icon
+    shl eax, 4
+    add eax, hold_item_tab
+    mov ecx, [eax + 4]               ; L16 (full icon edge length px)
+    mov [sp_x1], ecx
+    mov esi, [eax + 8]               ; anchor x
+    mov edi, [eax + 12]              ; anchor y
+    mov edx, [eax]                   ; base tilt
+    add edx, [hold_ang]              ; + swing
+    mov [hold_ang], edx
+    mov eax, edx
+    call sin16
+    mov [hold_sin], eax
+    mov eax, [hold_ang]
+    call cos16
+    mov [hold_cos], eax
+    mov ecx, [sp_x1]
+    mov eax, ecx
+    imul dword [hold_cos]
+    shrd eax, edx, 16
+    mov [sp_ax], eax                 ; A = (L*cos, -L*sin)
+    mov eax, ecx
+    imul dword [hold_sin]
+    shrd eax, edx, 16
+    mov [sp_bx], eax                 ; B = (L*sin, L*cos)
+    neg eax
+    mov [sp_ay], eax
+    mov eax, ecx
+    imul dword [hold_cos]
+    shrd eax, edx, 16
+    mov [sp_by], eax
+    add esi, [hold_dx]
+    add edi, [hold_dy]
+    mov eax, [sp_ax]
+    add eax, [sp_bx]
+    sar eax, 1                       ; (Ax+Bx)/2 = icon centre
+    sub esi, eax
+    mov eax, [sp_ay]
+    add eax, [sp_by]
+    sar eax, 1                       ; (Ay+By)/2
+    sub edi, eax
+    mov [hold_px], esi               ; icon (0,0) corner on screen
+    mov [hold_py], edi
+    mov eax, [lfb_base]
+    mov [sp_base], eax
+    mov dword [sp_stride], SCREEN_W * 4
+    mov dword [sp_w], SCREEN_W
+    mov dword [sp_h], SCREEN_H
+    mov dword [sp_lp], 0
+.layer:
+    mov eax, [sp_lp]
+    lea edx, [eax + eax*2]
+    shl edx, 2
+    add edx, hold_ext
+    mov ecx, [edx]
+    mov esi, [edx + 4]
+    mov eax, [edx + 8]
+    mov [sp_fac], eax
+    add ecx, [hold_px]
+    add esi, [hold_py]
+    mov [sp_ox], ecx
+    mov [sp_oy], esi
+    mov eax, [hp_blk]
+    sub eax, ITEM_APPLE
+    shl eax, 8
+    add eax, item_icons
+    mov [sp_icon], eax
+    call build_sp_grid
+    call sprite_para
+    inc dword [sp_lp]
+    cmp dword [sp_lp], 4
+    jl .layer
     jmp .done
+
 .block_model:
+    ; swing rotation (blocks have no base tilt)
+    mov eax, [hold_ang]
+    call sin16
+    mov [hold_sin], eax
+    mov eax, [hold_ang]
+    call cos16
+    mov [hold_cos], eax
+    mov dword [hold_pivx], HOLD_CX
+    mov dword [hold_pivy], HOLD_Y0 + 78
 
     ; ---- left face (-X shading) ----
-    mov ecx, eax
+    mov ecx, [hp_blk]
     movzx eax, byte [block_tile_side + ecx]
     shl eax, 10
-    add eax, lut_pal + (DIR_NX * 8) * 32768
+    add eax, lut_pal + (DIR_NX * 8) * LUT_ROW_BYTES
     mov [hp_pal], eax
-    mov dword [hp_ox], HOLD_CX - HOLD_W
-    mov dword [hp_oy], HOLD_Y0 + HOLD_TH
-    mov dword [hp_ax], HOLD_W
-    mov dword [hp_ay], HOLD_TH
-    mov dword [hp_bx], 0
-    mov dword [hp_by], HOLD_H
+    mov eax, HOLD_CX - HOLD_W
+    mov ebx, HOLD_Y0 + HOLD_TH
+    call hold_rot_pt
+    mov [hp_ox], eax
+    mov [hp_oy], ebx
+    mov eax, HOLD_W
+    mov ebx, HOLD_TH
+    call rot2d
+    mov [hp_ax], eax
+    mov [hp_ay], ebx
+    xor eax, eax
+    mov ebx, HOLD_H
+    call rot2d
+    mov [hp_bx], eax
+    mov [hp_by], ebx
     call fill_para
 
     ; ---- right face (+Z shading) ----
     mov ecx, [hp_blk]
     movzx eax, byte [block_tile_side + ecx]
     shl eax, 10
-    add eax, lut_pal + (DIR_PZ * 8) * 32768
+    add eax, lut_pal + (DIR_PZ * 8) * LUT_ROW_BYTES
     mov [hp_pal], eax
-    mov dword [hp_ox], HOLD_CX
-    mov dword [hp_oy], HOLD_Y0 + 2 * HOLD_TH
-    mov dword [hp_ax], HOLD_W
-    mov dword [hp_ay], -HOLD_TH
-    mov dword [hp_bx], 0
-    mov dword [hp_by], HOLD_H
+    mov eax, HOLD_CX
+    mov ebx, HOLD_Y0 + 2 * HOLD_TH
+    call hold_rot_pt
+    mov [hp_ox], eax
+    mov [hp_oy], ebx
+    mov eax, HOLD_W
+    mov ebx, -HOLD_TH
+    call rot2d
+    mov [hp_ax], eax
+    mov [hp_ay], ebx
+    xor eax, eax
+    mov ebx, HOLD_H
+    call rot2d
+    mov [hp_bx], eax
+    mov [hp_by], ebx
     call fill_para
 
     ; ---- top face (+Y shading) ----
     mov ecx, [hp_blk]
     movzx eax, byte [block_tile_top + ecx]
     shl eax, 10
-    add eax, lut_pal + (DIR_PY * 8) * 32768
+    add eax, lut_pal + (DIR_PY * 8) * LUT_ROW_BYTES
     mov [hp_pal], eax
-    mov dword [hp_ox], HOLD_CX
-    mov dword [hp_oy], HOLD_Y0
-    mov dword [hp_ax], HOLD_W
-    mov dword [hp_ay], HOLD_TH
-    mov dword [hp_bx], -HOLD_W
-    mov dword [hp_by], HOLD_TH
+    mov eax, HOLD_CX
+    mov ebx, HOLD_Y0
+    call hold_rot_pt
+    mov [hp_ox], eax
+    mov [hp_oy], ebx
+    mov eax, HOLD_W
+    mov ebx, HOLD_TH
+    call rot2d
+    mov [hp_ax], eax
+    mov [hp_ay], ebx
+    mov eax, -HOLD_W
+    mov ebx, HOLD_TH
+    call rot2d
+    mov [hp_bx], eax
+    mov [hp_by], ebx
     call fill_para
 .done:
     popad

@@ -182,6 +182,32 @@ item_icon_bomb:
     db "................","...........ef...","..........e7e...",".........e77....","........77......",".....11111......","....11addd1.....","...11aaddddd1..."
     db "..11adddddddd1..","..1addddddddd1..","..1ddddddddddd1.","..1ddddddddddd1.","..1ddddddddddd1.","...1dddddddd1...","....1dddddd1....",".....111111....."
 
+; ---- water surface base heights (1/16 block) for flow ids 25..27 ----
+wh_base:
+    db 10, 12, 14
+
+; ---- item icon char -> item_pal index ('.' / unknown = 0 transparent) ----
+icon_idx_tab:
+    times 48 db 0
+    db 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
+    times 39 db 0
+    db 10, 11, 12, 13, 14, 15
+    times 153 db 0
+
+; ---- held item extrusion layers: dx, dy (pixels), dark factor (0..64) ----
+hold_ext:
+    dd -12, -10, 24
+    dd  -8,  -7, 38
+    dd  -4,  -3, 51
+    dd   0,   0, 64
+
+; ---- held item viewmodel: tilt (binary angle, CCW+), L16 (16-texel edge px), anchor x, y ----
+hold_item_tab:
+    dd 0x0888, 384, 846, 566         ; apple
+    dd 0x2C17, 400, 842, 556         ; sword
+    dd 0x0888, 384, 846, 566         ; pearl
+    dd 0x0888, 384, 846, 566         ; bomb
+
 ; ---- burst particle color tables (4 colors each) ----
 fx_heal_cols:
     dd 0x0068FF88, 0x00C8FFB8, 0x00FFFFFF, 0x0030D060

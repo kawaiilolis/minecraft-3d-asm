@@ -771,6 +771,13 @@ render_frame:
     mov [rt_lfb_save], eax
     mov dword [lfb_base], fb_half
     call clear_zbuf
+    ; cloud drift (16.16 map texels; ~1.2 blocks/s along +X, slight +Z)
+    mov eax, [elapsed]
+    imul eax, eax, 96
+    add [cloud_u], eax
+    mov eax, [elapsed]
+    imul eax, eax, 32
+    add [cloud_v], eax
     call clear_sky
     cmp byte [underwater], 0
     jne .no_sun
@@ -1264,7 +1271,7 @@ render_pass:
     cmp eax, [fb_thr]
     jg .next_face
 
-    ; palette LUT base pointer: lut_pal + (dir*8 + fog)*32768 + tile*1024
+    ; palette LUT base pointer: lut_pal + (dir*8 + fog)*LUT_ROW_BYTES + slot*1024
     mov eax, [fb_ccz]
     sar eax, 16
     sub eax, 14
@@ -1281,12 +1288,22 @@ render_pass:
     mov edx, [fb_dir]
     shl edx, 3
     add edx, eax                    ; palette row 0..47
-    shl edx, 13                     ; * 8192 entries (NTILES 32 x 256), byte offset applied after add
+    imul edx, edx, LUT_ROW_BYTES
     mov ebx, [fb_faceptr]
     movzx eax, byte [ebx+F_TILE]
-    shl eax, 8                      ; * 256 entries
+    ; texture LOD by camera-space depth: far faces sample the box-filtered
+    ; mip copies of the tile (removes minification shimmer when flying)
+    cmp dword [fb_ccz], MIP2_Z
+    jge .mip2
+    cmp dword [fb_ccz], MIP1_Z
+    jl .mip_ok
+    add eax, TILE_MIP1
+    jmp .mip_ok
+.mip2:
+    add eax, TILE_MIP2
+.mip_ok:
+    shl eax, 10                     ; * 1024 bytes (256 texel colors * 4)
     add eax, edx
-    shl eax, 2                      ; * 4 bytes
     add eax, lut_pal
     mov [rt_tex], eax
 
@@ -1350,6 +1367,73 @@ render_pass:
     add ebx, NV_SIZE
     cmp ebx, 4 * NV_SIZE
     jl .uv_c
+
+    ; ---- water surface height: lower top / raise step-face bottom along world Y ----
+    mov ebx, [fb_faceptr]
+    movzx eax, byte [ebx + F_HGT]
+    cmp eax, 16
+    jae .hgt_top_chk
+    mov ecx, 16
+    sub ecx, eax
+    shl ecx, 12                     ; dh = (1 - h/16) in 16.16 blocks
+    ; camera-space delta = -dh * (0, cam_uy, cam_fy)
+    mov eax, ecx
+    imul dword [cam_uy]
+    shrd eax, edx, 16
+    neg eax
+    mov [hgt_dy], eax
+    mov eax, ecx
+    imul dword [cam_fy]
+    shrd eax, edx, 16
+    neg eax
+    mov [hgt_dz], eax
+    mov edx, [fb_dir]
+    cmp edx, DIR_PY
+    je .hgt_top
+    cmp edx, DIR_NY
+    je .hgt_top_chk
+    ; side faces: top two corners (indices 0,1) get lowered
+    mov eax, [hgt_dy]
+    add [clip_in + 4], eax
+    mov eax, [hgt_dz]
+    add [clip_in + 8], eax
+    mov eax, [hgt_dy]
+    add [clip_in + 24], eax
+    mov eax, [hgt_dz]
+    add [clip_in + 28], eax
+    jmp .hgt_top_chk
+.hgt_top:
+    mov eax, [hgt_dy]
+    mov ecx, [hgt_dz]
+    add [clip_in + 4], eax
+    add [clip_in + 24], eax
+    add [clip_in + 44], eax
+    add [clip_in + 64], eax
+    add [clip_in + 8], ecx
+    add [clip_in + 28], ecx
+    add [clip_in + 48], ecx
+    add [clip_in + 68], ecx
+.hgt_top_chk:
+    movzx eax, byte [ebx + F_HGB]
+    test eax, eax
+    jz .hgt_done
+    shl eax, 12                     ; hb/16 in 16.16 blocks
+    mov ecx, eax
+    imul dword [cam_uy]
+    shrd eax, edx, 16
+    mov [hgb_dy], eax
+    mov eax, ecx
+    imul dword [cam_fy]
+    shrd eax, edx, 16
+    mov [hgb_dz], eax
+    ; side faces: bottom two corners (indices 2,3) get raised
+    mov eax, [hgb_dy]
+    mov ecx, [hgb_dz]
+    add [clip_in + 44], eax
+    add [clip_in + 64], eax
+    add [clip_in + 48], ecx
+    add [clip_in + 68], ecx
+.hgt_done:
 
     ; ---- near clip (fast path: all corners in front) ----
     cmp dword [clip_in+8], NEAR_Z

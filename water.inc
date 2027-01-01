@@ -165,15 +165,21 @@ water_tick:
     sub ecx, BLK_WFLOW - 1
     mov [wtr_lvl], ecx
     ; ---- support check for flow cell ----
+    ; Water directly above supports a falling column of the SAME level, so
+    ; compare with >= here (sides still need strictly higher, see wtr_sup).
     mov ecx, [wtr_lvl]
     mov eax, [wtr_idx]
     mov edx, [wtr_y]
     cmp edx, WORLD_Y - 1
     jge .chk_side
     movzx edx, byte [world + eax + 1]
-    call wtr_sup
-    test eax, eax
-    jnz .lvl_ok
+    cmp edx, BLK_WATER
+    je .lvl_ok
+    cmp edx, BLK_WFLOW
+    jb .chk_side
+    sub edx, BLK_WFLOW - 1
+    cmp edx, ecx
+    jge .lvl_ok
 .chk_side:
     ; -X
     cmp dword [wtr_x], 0
