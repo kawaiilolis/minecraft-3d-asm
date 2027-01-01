@@ -785,6 +785,7 @@ um_nx:          resd 1
 um_ny:          resd 1
 um_dx:          resd 1
 um_dz:          resd 1
+um_d2:          resd 1
 um_moved:       resd 1
 mpr_ptr:        resd 1
 mpr_try:        resd 1

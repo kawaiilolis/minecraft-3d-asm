@@ -237,6 +237,9 @@ MOB_ATKCD_HOSTILE equ 26           ; ticks between hostile hits (0.26s)
 MOB_DMG_HOSTILE   equ 2            ; hostile melee damage per hit
 MOB_CHASE_H       equ 12 * 65536   ; horizontal chase range
 MOB_CHASE_V       equ 4 * 65536    ; vertical chase range
+MOB_STOP_R2       equ 59146        ; (0.95 block)^2 * 65536: stop approaching the player
+MOB_ATK_R2        equ 86671        ; (1.15 block)^2 * 65536: melee reach ~1 block
+MOB_ATK_V         equ 98304        ; 1.5 blocks: vertical melee reach (feet vs feet)
 MOB_SPAWN_DIST_HOSTILE equ 12      ; min blocks from player at spawn
 MOB_HOP_VY  equ 5600
 

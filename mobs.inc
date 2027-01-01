@@ -342,18 +342,19 @@ update_mobs:
     mov ebx, [player_z]
     sub ebx, [ecx + MOB_MZ]
     mov [um_dz], ebx
-    mov edx, eax
-    iabs edx
-    cmp edx, MOB_CHASE_H
+    mov eax, [um_dx]
+    iabs eax                        ; NOTE: iabs clobbers EDX -> never pass EDX
+    cmp eax, MOB_CHASE_H
     jg .wander
-    mov edx, ebx
-    iabs edx
-    cmp edx, MOB_CHASE_H
+    mov eax, [um_dz]
+    iabs eax
+    cmp eax, MOB_CHASE_H
     jg .wander
     mov edx, [player_y]
     sub edx, [ecx + MOB_MY]
-    iabs edx
-    cmp edx, MOB_CHASE_V
+    mov eax, edx
+    iabs eax
+    cmp eax, MOB_CHASE_V
     jg .wander
     ; in range: face player
     mov eax, [um_dx]
@@ -362,19 +363,23 @@ update_mobs:
     mov ecx, [um_ptr]
     mov [ecx + MOB_YAW], eax
     mov dword [ecx + MOB_TIMER], 4
-    ; melee attack if close on both axes and vertically
+    ; horizontal distance squared (scaled: 1 block = 256 units, max 12 blk)
     mov eax, [um_dx]
-    iabs eax
-    cmp eax, 1 * 65536 + 26214
-    jg .chase_move
-    mov eax, [um_dz]
-    iabs eax
-    cmp eax, 1 * 65536 + 26214
+    sar eax, 8
+    imul eax, eax
+    mov edx, [um_dz]
+    sar edx, 8
+    imul edx, edx
+    add eax, edx
+    mov [um_d2], eax
+    ; melee attack only when ~1 block away horizontally AND within vertical reach
+    cmp eax, MOB_ATK_R2
     jg .chase_move
     mov edx, [player_y]
     sub edx, [ecx + MOB_MY]
-    iabs edx
-    cmp edx, 98304
+    mov eax, edx
+    iabs eax
+    cmp eax, MOB_ATK_V
     jg .chase_move
     cmp dword [ecx + MOB_ATKCD], 0
     jne .chase_move
@@ -383,7 +388,11 @@ update_mobs:
     mov ecx, [um_ptr]
     mov dword [ecx + MOB_ATKCD], MOB_ATKCD_HOSTILE
 .chase_move:
-    jmp .ai_move
+    ; keep ~1 block distance: stop crowding into the player
+    cmp dword [um_d2], MOB_STOP_R2
+    jg .ai_move
+    mov dword [um_moved], 0
+    jmp .mz_done
 .wander:
     mov eax, [um_ptr]
     ; ---- wander timer ----

@@ -65,31 +65,31 @@ block_mat: db 0, 0, 1, 2, 3, 4, 5, 6, 9, 8, 7, 10, 11, 12, 13, 14, 15, 16, 17, 1
 
 ; material base RGB (24 materials)
 mat_rgb:
-    db 132,132,134   ; 0 stone
+    db 126,126,128   ; 0 stone
     db 134, 96, 67   ; 1 dirt
-    db  96,168, 60   ; 2 grass
-    db 112, 82, 48   ; 3 wood
-    db  58,134, 44   ; 4 leaves
-    db 222,208,150   ; 5 sand
-    db  46,110,209   ; 6 water
+    db 118,176, 62   ; 2 grass
+    db 106, 82, 50   ; 3 wood
+    db  54,118, 40   ; 4 leaves
+    db 220,208,158   ; 5 sand
+    db  50,108,216   ; 6 water
     db 176,138, 86   ; 7 planks
-    db 128,128,130   ; 8 cobble
-    db  56, 56, 60   ; 9 bedrock
+    db 128,128,128   ; 8 cobble
+    db  78, 78, 82   ; 9 bedrock
     db 236,242,248   ; 10 snow
-    db 168, 74, 62   ; 11 brick
-    db 240,200, 60   ; 12 gold
-    db  80,222,214   ; 13 diamond
-    db  40, 32, 62   ; 14 obsidian
-    db 250,214,120   ; 15 glowstone
+    db 160, 72, 60   ; 11 brick
+    db 238,198, 58   ; 12 gold
+    db  86,220,215   ; 13 diamond
+    db  46, 36, 76   ; 14 obsidian
+    db 224,182, 92   ; 15 glowstone
     db 150,205,240   ; 16 ice
     db 158,164,172   ; 17 clay
     db  92,142, 68   ; 18 moss
-    db 190, 64, 58   ; 19 red wool
-    db  66, 92,196   ; 20 blue wool
-    db 226,136, 44   ; 21 pumpkin
+    db 168, 50, 44   ; 19 red wool
+    db  60, 78,180   ; 20 blue wool
+    db 204,124, 30   ; 21 pumpkin
     db 120, 82, 46   ; 22 dark wood
     db 235,232,222   ; 23 paper
-    db 255, 96, 16   ; 24 lava
+    db 232,102, 18   ; 24 lava
 
 ; default hotbar (9 block ids) and full inventory (9 hotbar + 27 storage)
 hotbar_init: db BLK_GRASS, BLK_DIRT, BLK_STONE, BLK_COBBLE, BLK_PLANKS, BLK_WOOD, BLK_LEAVES, BLK_SAND, BLK_BRICK
@@ -364,3 +364,6 @@ msg_tex      db "[MC] textures ok", 10, 0
 msg_world    db "[MC] world ok", 10, 0
 msg_faces    db "[MC] faces built", 10, 0
 msg_ready    db "[MC] ready", 10, 0
+
+; static 16x16 classic-style texture maps (tex_maps: 27 tiles x 256 bytes)
+%include "texmaps.inc"
